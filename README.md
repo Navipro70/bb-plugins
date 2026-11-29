@@ -11,6 +11,7 @@ bb plugin install serve-sim@navipro-plugins
 bb plugin install project-rail@navipro-plugins
 bb plugin install project-accounts@navipro-plugins
 bb plugin install file-explorer@navipro-plugins
+bb plugin install image-convert@navipro-plugins
 ```
 
 `bb marketplace refresh navipro-plugins` re-reads the catalog; it never
@@ -52,6 +53,13 @@ Every dev server a thread started, named after that thread: a **Ports** panel
 in the sidebar footer and a segment above the composer, with Open, Copy, Stop,
 a LAN address for phones, and a jump to the thread. Knows the exact thread
 from the `BB_THREAD_ID` each agent process inherits.
+
+### [Image Convert](./image-convert)
+
+Attach iPhone photos in BB: HEIC/HEIF, AVIF, TIFF and BMP attachments are
+converted to JPEG or PNG with macOS `sips` before upload. It steps aside for
+each format once BB converts it itself, and `bb image-convert status` says
+when to remove it.
 
 ## Layout
 

@@ -1,0 +1,55 @@
+{
+  "name": "bb-plugin-image-convert",
+  "version": "0.1.0",
+  "description": "Attach HEIC, AVIF, TIFF and BMP images in BB: they are converted to JPEG or PNG before upload.",
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Navipro70",
+    "url": "https://github.com/Navipro70"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Navipro70/bb-plugins.git",
+    "directory": "image-convert"
+  },
+  "bugs": {
+    "url": "https://github.com/Navipro70/bb-plugins/issues"
+  },
+  "homepage": "https://github.com/Navipro70/bb-plugins/tree/main/image-convert#readme",
+  "engines": {
+    "bb": ">=0.50",
+    "bbPluginSdk": ">=0.6.157"
+  },
+  "bb": {
+    "name": "Image Convert",
+    "description": "Attach HEIC, AVIF, TIFF and BMP images in BB: they are converted to JPEG or PNG before upload.",
+    "branding": {
+      "icon": "Image"
+    },
+    "server": "./server.ts",
+    "app": "./app.ts",
+    "skills": [
+      "skills"
+    ]
+  },
+  "scripts": {
+    "build": "bb plugin build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^12.11.1",
+    "hono": "^4.11.9",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.12"
+  }
+}
