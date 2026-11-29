@@ -30,7 +30,8 @@
         "project-rail",
         "project-accounts",
         "file-explorer",
-        "thread-ports"
+        "thread-ports",
+        "image-convert"
       ]
     }
   ],
@@ -168,6 +169,33 @@
           "url": "https://github.com/Navipro70/bb-plugins.git",
           "ref": "main",
           "subdir": "thread-ports"
+        }
+      }
+    },
+    {
+      "id": "image-convert",
+      "displayName": "Image Convert",
+      "description": "Attach HEIC, AVIF, TIFF and BMP images in BB: they are converted to JPEG or PNG before upload.",
+      "icon": "Image",
+      "tags": [
+        "heic",
+        "images",
+        "attachments",
+        "composer"
+      ],
+      "author": {
+        "name": "Navipro70",
+        "github": "Navipro70",
+        "url": "https://github.com/Navipro70"
+      },
+      "category": "thread-content",
+      "screenshots": [],
+      "overview": "## What you get\n\nAttach iPhone photos and other images BB cannot use yet. HEIC/HEIF, AVIF,\nTIFF and BMP files you drag, paste or pick in the composer are converted to\nJPEG (PNG when the image has an alpha channel) before they upload, so the\ntimeline shows them and the agent can read them.\n\n## Steps aside on its own\n\nFor each format, the first upload goes to BB unchanged. Once BB converts a\nformat itself, the plugin leaves it alone for good, and\n`bb image-convert status` tells you when you can remove the plugin.\n\n## Requirements\n\nThe BB server must run on a Mac: conversion uses macOS `sips`. Nothing leaves\nthe machine.\n",
+      "source": {
+        "git": {
+          "url": "https://github.com/Navipro70/bb-plugins.git",
+          "ref": "main",
+          "subdir": "image-convert"
         }
       }
     }
