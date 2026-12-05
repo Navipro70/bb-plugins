@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-mcp-sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One shared MCP library for the agent providers enabled in bb: see where each server is installed and working, and install it anywhere in one click.",
   "type": "module",
   "license": "MIT",
@@ -18,7 +18,11 @@
   },
   "homepage": "https://github.com/Navipro70/bb-plugins/tree/main/mcp-sync#readme",
   "keywords": [
-    "bb-plugin"
+    "bb-plugin",
+    "mcp",
+    "claude-code",
+    "codex",
+    "antigravity"
   ],
   "engines": {
     "bb": ">=0.51",
@@ -35,6 +39,12 @@
     "host": "./host.ts",
     "skills": [
       "skills"
+    ]
+  },
+  "bbMarketplace": {
+    "category": "agents-and-providers",
+    "screenshots": [
+      "./screenshots/all-mcps.png"
     ]
   },
   "scripts": {
