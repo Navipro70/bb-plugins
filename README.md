@@ -13,6 +13,7 @@ bb plugin install project-accounts@navipro-plugins
 bb plugin install file-explorer@navipro-plugins
 bb plugin install image-convert@navipro-plugins
 bb plugin install mcp-sync@navipro-plugins
+bb plugin install background-tray@navipro-plugins
 ```
 
 `bb marketplace refresh navipro-plugins` re-reads the catalog; it never
@@ -69,6 +70,14 @@ Antigravity, Gemini CLI, Cursor): each server once, with its state per
 provider, one-click install into a provider or everywhere, Install all
 missing, and browser sign-in. API keys in env and headers travel with a
 server.
+
+### [Background Tray](./background-tray)
+
+Live model, reasoning effort, context fill, step progress, and recent activity
+for every running subagent right above the composer, plus expandable background
+commands with full command line, caller, live output tail, quiet/stuck
+detection, and **Stop**. Also exposes `bb background-tray` and agent tools so
+agents can inspect and cleanly stop obsolete background commands.
 
 ## Layout
 

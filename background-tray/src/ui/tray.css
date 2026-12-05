@@ -1,0 +1,15 @@
+/* Background Tray plugin styles (prefixed with bt- to avoid clashing with BB). */
+
+@media (hover: hover) {
+  .bt-header:hover,
+  .bt-row-toggle:hover,
+  .bt-copy-btn:hover {
+    background-color: var(--state-hover, rgba(128, 128, 128, 0.1));
+  }
+
+  .bt-stop-btn:hover {
+    color: var(--destructive);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
