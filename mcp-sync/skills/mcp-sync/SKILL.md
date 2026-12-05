@@ -21,3 +21,8 @@ from each provider's user-level MCP config. Env values and headers (API keys)
 are copied with a server; OAuth sign-ins are not, so ask the user to press
 **Sign in** on the page (or run `claude mcp login <name>` /
 `codex mcp login <name>`). Never print a server's env or header values.
+
+The plugin hides bb's "MCP server … needs you to sign in again" timeline rows
+(setting `hideSignInWarnings`, on by default). So raise a sign-in only when
+the task needs that server's tools and they are unavailable: name the server
+and say how to sign in.
