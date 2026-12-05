@@ -46,6 +46,21 @@ export default function plugin(bb: BbPluginApi) {
   const disposed = new AbortController();
   bb.onDispose(() => disposed.abort());
 
+  const settings = bb.settings.define({
+    hideSignInWarnings: {
+      type: "boolean",
+      label: "Hide sign-in warnings in threads",
+      description:
+        "Hides bb's \"MCP server … needs you to sign in again\" rows in thread timelines. The MCP Sync page still lists servers that need a sign-in.",
+      default: true,
+    },
+  });
+  bb.http.route("GET", "/prefs", async (c) =>
+    c.json({
+      hideSignInWarnings: (await settings.get()).hideSignInWarnings,
+    }),
+  );
+
   const publish = () => bb.realtime.publish(CHANGED, { at: Date.now() });
 
   async function hostId() {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 (2026-12-05)
+
+- Hides bb's "MCP server … needs you to sign in again" rows in thread
+  timelines. The new **Hide sign-in warnings in threads** setting (on by
+  default) brings them back.
+
 ## 0.1.1 (2026-12-05)
 
 - Listed on the BB marketplace: category Agents & providers, a screenshot

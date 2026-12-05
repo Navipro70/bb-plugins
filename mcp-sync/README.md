@@ -26,6 +26,11 @@ once, across the providers you enabled in Settings → Providers.
 - **Sign in** runs `claude mcp login` or `codex mcp login`, which opens the
   browser; **Sign in to N** goes through every server that needs it, one after
   the other. Antigravity has no sign-in command: sign in from its MCP panel.
+- **Quiet threads**: bb's "MCP server … needs you to sign in again" rows
+  are hidden from thread timelines, since the MCP Sync page already shows
+  which servers need a sign-in. Turn this off with the **Hide sign-in
+  warnings in threads** setting
+  (`bb plugin config mcp-sync set hideSignInWarnings false`).
 - `bb mcp-sync list [--json]` and
   `bb mcp-sync install <name> [--harness <id>]` for agents and scripts.
 

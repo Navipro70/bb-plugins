@@ -14,6 +14,8 @@ disabled, or not installed.
   claude.ai connectors bring.
 - **Sign in** opens the provider's own browser sign-in for a remote server
   (Claude Code and Codex); **Sign in to N** walks through all of them.
+- **Quiet threads**: hides bb's "MCP server … needs you to sign in again"
+  rows in thread timelines (a setting turns this off).
 
 ## How the library works
 

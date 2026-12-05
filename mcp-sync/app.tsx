@@ -25,6 +25,7 @@ import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ICON_NAMES, iconComponent } from "./src/ui/icons";
+import { mountQuiet } from "./src/ui/quiet";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 type ActiveProvider = Provider & { harness: Harness };
@@ -1136,6 +1137,22 @@ function Count({ children }: { children: ReactNode }) {
 }
 
 export default definePluginApp((app) => {
+  app.contentScripts.register({
+    id: "quiet-sign-in-warnings",
+    mount: ({ pluginId, signal }) =>
+      mountQuiet({
+        signal,
+        enabled: async () => {
+          const response = await fetch(
+            `/api/v1/plugins/${encodeURIComponent(pluginId)}/http/prefs`,
+            { signal },
+          );
+          if (!response.ok) return true;
+          const body = (await response.json()) as { hideSignInWarnings?: unknown };
+          return body.hideSignInWarnings !== false;
+        },
+      }),
+  });
   for (const name of ICON_NAMES)
     app.experimental_icons.register({
       name: `mcp-sync-${name}`,
