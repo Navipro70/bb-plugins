@@ -14,11 +14,11 @@ import { z } from "zod";
 import {
   hostContract,
   rpcContract,
-  type ActivityEntry,
   type HostAgentInspect,
   type HostCommandInspect,
   type HostInspectResult,
   type HostTaskRequest,
+  type StatusNote,
   type TrayAgentTask,
   type TrayCommandTask,
   type TraySettings,
@@ -27,17 +27,18 @@ import {
 } from "./src/contract.js";
 import {
   estimateContextWindow,
+  extractCommandPurpose,
+  extractHumanStatusLine,
   extractModelHintFromDetail,
   extractOutputFilePath,
   formatModelLabel,
   isAgentTaskType,
   summarizeSteps,
-  summarizeToolUse,
 } from "./src/parse.js";
 
 export { rpcContract };
 export type {
-  ActivityEntry,
+  StatusNote,
   TrayAgentTask,
   TrayCommandTask,
   TraySettings,
@@ -59,13 +60,15 @@ const MAX_BACKFILL_PAGES = 10;
 const EVENT_PAGE_LIMIT = 100;
 const REALTIME_DEBOUNCE_MS = 700;
 const CONTEXT_WINDOW_CACHE_MS = 60_000;
-const MAX_RECENT_ACTIVITY = 6;
+const MAX_STATUS_HISTORY = 4;
+const MAX_CONTEXT_NOTES = 40;
 
 const STEP_INSTRUCTIONS_TEXT = [
-  "Background Tray progress & cleanup conventions:",
-  "- When launching a non-trivial subagent, include a brief numbered step list (3-6 steps) in its prompt and instruct it to track those steps with TodoWrite (or TaskCreate/TaskUpdate) as it progresses.",
-  "- Inside a subagent, keep your current step marked `in_progress` and finished steps `completed` via TodoWrite / TaskCreate so progress stays visible.",
-  "- Before finishing a turn or if a background command appears stuck, use `background_tray_list` (or `bb background-tray list`) to inspect active background commands (full command, silence time, latest output) and stop obsolete or hung ones cleanly with `background_tray_stop`. Never stop dev servers the user asked to keep running.",
+  "Background Tray progress & command conventions:",
+  "- When launching a non-trivial subagent, include a concise numbered step list (3-6 steps under a `Steps` heading) in its prompt and tell the subagent to track every step live with `TodoWrite` (or `background_tray_progress` if `TodoWrite` is unavailable), marking finished steps `completed` and the current step `in_progress`.",
+  "- Inside a subagent, call `TodoWrite` (or `background_tray_progress`) at the start with your 3-6 plan steps and update it as you finish each step so the user sees live progress.",
+  "- When starting a background command, give it a clear description explaining what it does and why it is running.",
+  "- Before finishing a turn or when a background command appears stuck, use `background_tray_list` (or `bb background-tray list`) to inspect active background commands and stop obsolete or hung ones cleanly with `background_tray_stop`. Never stop dev servers the user asked to keep running.",
 ].join("\n");
 
 interface DelegationRecord {
@@ -79,15 +82,19 @@ interface DelegationRecord {
 
 interface CommandRecord {
   id: string;
+  seq: number;
   command: string;
   cwd: string | null;
   parentToolCallId: string | null;
   outputFile: string | null;
   startedAt: number | null;
+  purposeFromReasoning: string | null;
+  purposeFromMessage: string | null;
 }
 
 interface BackgroundTaskRecord {
   itemId: string;
+  seq: number;
   familyId: string | null;
   taskType: string;
   description: string;
@@ -96,10 +103,17 @@ interface BackgroundTaskRecord {
   startedAt: number | null;
 }
 
-interface ChildActivityRecord {
+interface ChildStatusRecord {
   toolCount: number;
-  recent: ActivityEntry[];
+  statusHistory: StatusNote[];
+  latestThinking: string | null;
   lastAt: number | null;
+}
+
+interface ContextNote {
+  seq: number;
+  kind: "message" | "reasoning";
+  text: string;
 }
 
 interface ThreadEventIndex {
@@ -109,7 +123,9 @@ interface ThreadEventIndex {
   delegations: Map<string, DelegationRecord>;
   commands: Map<string, CommandRecord>;
   backgroundTasks: Map<string, BackgroundTaskRecord>;
-  childActivity: Map<string, ChildActivityRecord>;
+  childStatus: Map<string, ChildStatusRecord>;
+  /** Recent root-level reasoning and agentMessage notes for command purpose lookup. */
+  rootNotes: ContextNote[];
 }
 
 interface EnvironmentMeta {
@@ -136,49 +152,112 @@ function createThreadEventIndex(): ThreadEventIndex {
     delegations: new Map(),
     commands: new Map(),
     backgroundTasks: new Map(),
-    childActivity: new Map(),
+    childStatus: new Map(),
+    rootNotes: [],
   };
 }
 
-function summarizeTimelineItem(item: Record<string, unknown>): ActivityEntry | null {
-  const type = strOrNull(item.type);
-  if (!type) return null;
-  if (type === "commandExecution") {
-    const cmd = strOrNull(item.command);
-    return {
-      tool: "Bash",
-      summary: cmd ? summarizeToolUse("Bash", { command: cmd }) : "Shell command",
-      at: null,
-    };
+function pushRootNote(index: ThreadEventIndex, note: ContextNote): void {
+  const existing = index.rootNotes.find((n) => n.seq === note.seq && n.kind === note.kind);
+  if (existing) {
+    existing.text = note.text;
+    return;
   }
-  if (type === "toolCall" || type === "mcpToolCall") {
-    const tool = strOrNull(item.tool) ?? strOrNull(item.name) ?? "Tool";
-    const summary = summarizeToolUse(tool, item.arguments ?? item.input);
-    return { tool, summary, at: null };
+  index.rootNotes.push(note);
+  if (index.rootNotes.length > MAX_CONTEXT_NOTES) {
+    index.rootNotes.shift();
   }
-  if (type === "fileChange") {
-    const path = strOrNull(item.path) ?? strOrNull(item.filePath);
-    return {
-      tool: "Edit",
-      summary: path ? summarizeToolUse("Edit", { file_path: path }) : "Edit file",
-      at: null,
-    };
-  }
-  if (type === "reasoning") {
-    const content = Array.isArray(item.content) ? item.content.find((x) => typeof x === "string") : null;
-    if (typeof content === "string" && content.trim() !== "") {
-      const oneLine = content.replace(/\s+/g, " ").trim();
-      return {
-        tool: "Thinking",
-        summary: oneLine.length <= 72 ? oneLine : `${oneLine.slice(0, 71)}…`,
-        at: null,
-      };
-    }
-  }
-  return null;
 }
 
-function ingestEventRow(index: ThreadEventIndex, row: { seq: number; createdAt: number; type: string; data: unknown }): void {
+function resolveCommandPurpose(
+  index: ThreadEventIndex,
+  cmd: CommandRecord | undefined,
+  description: string,
+): string | null {
+  if (!cmd) return null;
+  if (cmd.purposeFromMessage) return cmd.purposeFromMessage;
+
+  // Look for a root agentMessage shortly after or before the command (same turn).
+  let bestMessage: { dist: number; text: string } | null = null;
+  let bestReasoning: { dist: number; text: string } | null = null;
+
+  for (const note of index.rootNotes) {
+    const delta = note.seq - cmd.seq;
+    if (note.kind === "message" && delta >= -12 && delta <= 40) {
+      const dist = Math.abs(delta);
+      if (!bestMessage || dist < bestMessage.dist) {
+        bestMessage = { dist, text: note.text };
+      }
+    } else if (note.kind === "reasoning" && delta <= 0 && delta >= -25) {
+      const dist = Math.abs(delta);
+      if (!bestReasoning || dist < bestReasoning.dist) {
+        bestReasoning = { dist, text: note.text };
+      }
+    }
+  }
+
+  const fromMessage = bestMessage
+    ? extractCommandPurpose(bestMessage.text, description)
+    : null;
+  if (fromMessage) return fromMessage;
+
+  if (cmd.purposeFromReasoning) return cmd.purposeFromReasoning;
+  return bestReasoning ? extractCommandPurpose(bestReasoning.text, description) : null;
+}
+
+function recordChildStatus(
+  index: ThreadEventIndex,
+  parentToolCallId: string,
+  item: Record<string, unknown>,
+  rowType: string,
+  createdAt: number,
+): void {
+  const itemType = strOrNull(item.type);
+  if (!itemType) return;
+
+  let record = index.childStatus.get(parentToolCallId);
+  if (!record) {
+    record = { toolCount: 0, statusHistory: [], latestThinking: null, lastAt: null };
+    index.childStatus.set(parentToolCallId, record);
+  }
+  record.lastAt = createdAt;
+
+  if (
+    rowType === "item/started" &&
+    (itemType === "commandExecution" ||
+      itemType === "toolCall" ||
+      itemType === "mcpToolCall" ||
+      itemType === "fileChange")
+  ) {
+    record.toolCount += 1;
+    return;
+  }
+
+  if (itemType === "agentMessage" && rowType === "item/completed") {
+    const line = extractHumanStatusLine(strOrNull(item.text));
+    if (line) {
+      const prev = record.statusHistory.at(-1);
+      if (!prev || prev.text !== line) {
+        record.statusHistory.push({ text: line, at: createdAt });
+        if (record.statusHistory.length > MAX_STATUS_HISTORY) record.statusHistory.shift();
+      }
+    }
+    return;
+  }
+
+  if (itemType === "reasoning" && rowType === "item/completed") {
+    const content = Array.isArray(item.content)
+      ? item.content.find((x): x is string => typeof x === "string" && x.trim() !== "")
+      : null;
+    const line = extractHumanStatusLine(content, 120);
+    if (line) record.latestThinking = line;
+  }
+}
+
+function ingestEventRow(
+  index: ThreadEventIndex,
+  row: { seq: number; createdAt: number; type: string; data: unknown },
+): void {
   if (row.seq > index.lastSeq) index.lastSeq = row.seq;
   const data = asRecord(row.data);
   if (!data) return;
@@ -192,6 +271,8 @@ function ingestEventRow(index: ThreadEventIndex, row: { seq: number; createdAt: 
   const itemId = strOrNull(item.id);
   const itemType = strOrNull(item.type);
   if (!itemId || !itemType) return;
+
+  const parentToolCallId = strOrNull(item.parentToolCallId);
 
   if (itemType === "delegation") {
     const existing = index.delegations.get(itemId);
@@ -222,18 +303,28 @@ function ingestEventRow(index: ThreadEventIndex, row: { seq: number; createdAt: 
       strOrNull(item.outputFile) ??
       existing?.outputFile ??
       null;
-    const parentToolCallId = strOrNull(item.parentToolCallId) ?? existing?.parentToolCallId ?? null;
+    const nearestReasoning =
+      existing?.purposeFromReasoning ??
+      (() => {
+        const recent = [...index.rootNotes]
+          .reverse()
+          .find((n) => n.kind === "reasoning" && row.seq - n.seq >= 0 && row.seq - n.seq <= 25);
+        return recent ? extractCommandPurpose(recent.text) : null;
+      })();
+
     index.commands.set(itemId, {
       id: itemId,
+      seq: existing?.seq ?? row.seq,
       command: strOrNull(item.command) ?? existing?.command ?? "",
       cwd: strOrNull(item.cwd) ?? existing?.cwd ?? null,
-      parentToolCallId,
+      parentToolCallId: parentToolCallId ?? existing?.parentToolCallId ?? null,
       outputFile,
       startedAt: existing?.startedAt ?? (row.type === "item/started" ? row.createdAt : null),
+      purposeFromReasoning: nearestReasoning,
+      purposeFromMessage: existing?.purposeFromMessage ?? null,
     });
-    // Also record as child activity if spawned by a subagent.
-    if (parentToolCallId && row.type === "item/started") {
-      recordChildActivity(index, parentToolCallId, item, row.createdAt);
+    if (parentToolCallId) {
+      recordChildStatus(index, parentToolCallId, item, row.type, row.createdAt);
     }
     return;
   }
@@ -241,7 +332,6 @@ function ingestEventRow(index: ThreadEventIndex, row: { seq: number; createdAt: 
   if (itemType === "backgroundTask") {
     const existing = index.backgroundTasks.get(itemId);
     const presentation = asRecord(item.presentation);
-    const parentToolCallId = strOrNull(item.parentToolCallId) ?? existing?.parentToolCallId ?? null;
     const outputFile =
       strOrNull(item.outputFile) ??
       extractOutputFilePath(strOrNull(item.summary)) ??
@@ -249,6 +339,7 @@ function ingestEventRow(index: ThreadEventIndex, row: { seq: number; createdAt: 
       null;
     index.backgroundTasks.set(itemId, {
       itemId,
+      seq: existing?.seq ?? row.seq,
       familyId: strOrNull(item.familyId) ?? existing?.familyId ?? null,
       taskType: strOrNull(item.taskType) ?? existing?.taskType ?? "local_bash",
       description:
@@ -256,41 +347,27 @@ function ingestEventRow(index: ThreadEventIndex, row: { seq: number; createdAt: 
         strOrNull(presentation?.title) ??
         existing?.description ??
         itemId,
-      parentToolCallId,
+      parentToolCallId: parentToolCallId ?? existing?.parentToolCallId ?? null,
       outputFile,
       startedAt: existing?.startedAt ?? (row.type === "item/started" ? row.createdAt : null),
     });
     return;
   }
 
-  const parentToolCallId = strOrNull(item.parentToolCallId);
-  if (parentToolCallId && (row.type === "item/started" || row.type === "item/completed")) {
-    recordChildActivity(index, parentToolCallId, item, row.createdAt);
+  if (parentToolCallId) {
+    recordChildStatus(index, parentToolCallId, item, row.type, row.createdAt);
+    return;
   }
-}
 
-function recordChildActivity(
-  index: ThreadEventIndex,
-  parentToolCallId: string,
-  item: Record<string, unknown>,
-  createdAt: number,
-): void {
-  const entry = summarizeTimelineItem(item);
-  if (!entry) return;
-  let record = index.childActivity.get(parentToolCallId);
-  if (!record) {
-    record = { toolCount: 0, recent: [], lastAt: null };
-    index.childActivity.set(parentToolCallId, record);
-  }
-  if (entry.tool !== "Thinking") {
-    record.toolCount += 1;
-  }
-  entry.at = createdAt;
-  record.lastAt = createdAt;
-  const last = record.recent.at(-1);
-  if (!last || last.tool !== entry.tool || last.summary !== entry.summary) {
-    record.recent.push(entry);
-    if (record.recent.length > MAX_RECENT_ACTIVITY) record.recent.shift();
+  // Root-level human context for explaining why background commands were launched.
+  if (row.type === "item/completed" && itemType === "agentMessage") {
+    const text = strOrNull(item.text);
+    if (text) pushRootNote(index, { seq: row.seq, kind: "message", text });
+  } else if (row.type === "item/completed" && itemType === "reasoning") {
+    const content = Array.isArray(item.content)
+      ? item.content.find((x): x is string => typeof x === "string" && x.trim() !== "")
+      : null;
+    if (content) pushRootNote(index, { seq: row.seq, kind: "reasoning", text: content });
   }
 }
 
@@ -325,11 +402,13 @@ function renderCliSummary(snapshot: TraySnapshot): string {
           ? `${formatTokensShort(task.contextTokens)}${task.contextPercent !== null ? ` (${task.contextPercent}%)` : ""}`
           : null;
       const stepBits =
-        task.stepsTotal > 0
+        task.stepsSource === "live" && task.stepsTotal > 0
           ? `steps ${task.stepsDone}/${task.stepsTotal}${task.currentStep ? ` (${task.currentStep})` : ""}`
-          : task.currentAction
-            ? `now: ${task.currentAction}`
-            : null;
+          : task.currentStatus
+            ? `status: ${task.currentStatus}`
+            : task.stepsTotal > 0
+              ? `plan: ${task.stepsTotal} steps`
+              : null;
       const meta = [modelBits, ctxBits, stepBits, `elapsed ${elapsed}`].filter(Boolean).join(" | ");
       lines.push(`[agent] ${task.description}  (itemId: ${task.itemId}, stoppable: ${task.stoppable})`);
       if (meta) lines.push(`  ${meta}`);
@@ -340,6 +419,7 @@ function renderCliSummary(snapshot: TraySnapshot): string {
       lines.push(
         `[command]${stale} ${task.description}  (itemId: ${task.itemId}, elapsed ${elapsed}, ${silent}, stoppable: ${task.stoppable})`,
       );
+      if (task.purpose) lines.push(`  why: ${task.purpose}`);
       if (task.command) lines.push(`  cmd: ${task.command}`);
       if (task.startedBy) lines.push(`  started by: ${task.startedBy}`);
       if (task.outputTail.length > 0) {
@@ -374,7 +454,7 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Agent step-tracking & command-hygiene instructions",
       description:
-        "Add short instructions telling lead agents and subagents to track multi-step work via TodoWrite/TaskCreate and clean up stale background commands.",
+        "Add short instructions telling lead agents and subagents to track multi-step plans via TodoWrite / background_tray_progress and clean up stale background commands.",
       default: true,
     },
   });
@@ -397,7 +477,6 @@ export default async function plugin(bb: BbPluginApi) {
   function getEventIndex(threadId: string): ThreadEventIndex {
     let index = eventCache.get(threadId);
     if (index) {
-      // Refresh LRU position.
       eventCache.delete(threadId);
       eventCache.set(threadId, index);
       return index;
@@ -474,7 +553,6 @@ export default async function plugin(bb: BbPluginApi) {
     const missingAny = () => requiredItemIds.some((id) => !index.backgroundTasks.has(id));
 
     if (!index.initialized || missingAny()) {
-      // Backfill newest relevant events until every active task is correlated (bounded).
       const collected: Array<{ seq: number; createdAt: number; type: string; data: unknown }> = [];
       let beforeSeq: number | undefined;
       for (let page = 0; page < MAX_BACKFILL_PAGES; page += 1) {
@@ -489,7 +567,6 @@ export default async function plugin(bb: BbPluginApi) {
         if (rows.length === 0) break;
         collected.push(...rows);
         const minSeq = rows[rows.length - 1]!.seq;
-        // Stop as soon as every active task and its parent command/delegation are seen.
         const seenTasks = new Map<string, string | null>();
         for (const [id, rec] of index.backgroundTasks) seenTasks.set(id, rec.parentToolCallId);
         const seenParents = new Set<string>([...index.commands.keys(), ...index.delegations.keys()]);
@@ -519,7 +596,6 @@ export default async function plugin(bb: BbPluginApi) {
       return index;
     }
 
-    // Incremental forward catch-up from lastSeq.
     for (let page = 0; page < 2; page += 1) {
       const rows = await bb.sdk.threads.events.list({
         threadId,
@@ -568,7 +644,6 @@ export default async function plugin(bb: BbPluginApi) {
       resolveFallbackContextWindow(threadId, signal),
     ]);
 
-    // Build host inspection batch.
     const hostRequests: HostTaskRequest[] = backgroundTasks.map((task) => {
       const rec = index.backgroundTasks.get(task.itemId);
       const parentId = rec?.parentToolCallId ?? null;
@@ -612,7 +687,7 @@ export default async function plugin(bb: BbPluginApi) {
 
       if (isAgentTaskType(task.taskType)) {
         const delegation = parentId ? index.delegations.get(parentId) : undefined;
-        const childAct = parentId ? index.childActivity.get(parentId) : undefined;
+        const childSt = parentId ? index.childStatus.get(parentId) : undefined;
         const hostAgent: HostAgentInspect | null =
           inspected?.kind === "agent" ? inspected : null;
 
@@ -629,15 +704,18 @@ export default async function plugin(bb: BbPluginApi) {
             : null;
 
         const steps = hostAgent?.steps ?? [];
-        const { stepsDone, stepsTotal, currentStep } = summarizeSteps(steps);
-        const recentActivity =
-          hostAgent && hostAgent.recentActivity.length > 0
-            ? hostAgent.recentActivity
-            : (childAct?.recent ?? []);
-        const latestActivity = recentActivity.at(-1) ?? null;
-        const currentAction = latestActivity
-          ? `${latestActivity.tool}: ${latestActivity.summary}`
-          : null;
+        const stepsSource = hostAgent?.stepsSource ?? "none";
+        const { stepsDone, stepsTotal, currentStep } = summarizeSteps(steps, stepsSource);
+
+        const statusHistory =
+          hostAgent && hostAgent.statusHistory.length > 0
+            ? hostAgent.statusHistory
+            : (childSt?.statusHistory ?? []);
+        const currentStatus =
+          hostAgent?.currentStatus ??
+          statusHistory.at(-1)?.text ??
+          childSt?.latestThinking ??
+          null;
 
         agents.push({
           kind: "agent",
@@ -658,13 +736,14 @@ export default async function plugin(bb: BbPluginApi) {
           outputTokens: hostAgent?.outputTokens ?? null,
           thinkingTokens: hostAgent?.thinkingTokens ?? null,
           steps,
+          stepsSource,
           stepsDone,
           stepsTotal,
           currentStep,
-          currentAction,
-          toolCount: Math.max(hostAgent?.toolCount ?? 0, childAct?.toolCount ?? 0),
-          recentActivity,
-          lastActivityAt: hostAgent?.lastActivityAt ?? childAct?.lastAt ?? null,
+          currentStatus,
+          statusHistory,
+          toolCount: Math.max(hostAgent?.toolCount ?? 0, childSt?.toolCount ?? 0),
+          lastActivityAt: hostAgent?.lastActivityAt ?? childSt?.lastAt ?? null,
         });
       } else {
         const cmdRec = parentId ? index.commands.get(parentId) : undefined;
@@ -677,6 +756,9 @@ export default async function plugin(bb: BbPluginApi) {
           if (parentDelegation) startedBy = `Subagent: ${parentDelegation.label}`;
         }
 
+        const description =
+          task.description || rec?.description || "Background command";
+        const purpose = resolveCommandPurpose(index, cmdRec, description);
         const startedAt = rec?.startedAt ?? cmdRec?.startedAt ?? null;
         const lastOutputAt = hostCmd?.lastOutputAt ?? null;
         const referenceTs = lastOutputAt ?? startedAt;
@@ -686,7 +768,8 @@ export default async function plugin(bb: BbPluginApi) {
         commands.push({
           kind: "command",
           itemId: task.itemId,
-          description: task.description || rec?.description || cmdRec?.command || task.itemId,
+          description,
+          purpose,
           taskType: task.taskType,
           taskStatus: task.taskStatus,
           stoppable: task.stoppable,
@@ -705,7 +788,6 @@ export default async function plugin(bb: BbPluginApi) {
       }
     }
 
-    // Oldest running tasks first, agents above commands.
     agents.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity));
     commands.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity));
 
@@ -743,7 +825,6 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  // Read-only settings endpoint for the content script (which has no React hooks).
   bb.http.route("GET", "/settings", () => Response.json(cachedSettings));
 
   // ------------------------------------------------------------------ events
@@ -783,7 +864,8 @@ export default async function plugin(bb: BbPluginApi) {
       summary: "Inspect and stop running background agents and commands in a BB thread",
       commands: {
         list: cliCommand({
-          summary: "List running subagents and background commands with model, context, steps, and silence time",
+          summary:
+            "List running subagents and background commands with model, context, steps, purpose, and silence time",
           options: {
             thread: {
               type: "string",
@@ -846,9 +928,42 @@ export default async function plugin(bb: BbPluginApi) {
   // ------------------------------------------------------------------ agent tools & instructions
 
   bb.agents.registerTool({
+    name: "background_tray_progress",
+    description:
+      "Report structured step progress for the current subagent task so the user sees a live numbered checklist and progress bar in Background Tray.",
+    presentation: {
+      label: {
+        pending: "Updating task progress",
+        completed: "Updated task progress",
+      },
+      suppress: true,
+    },
+    parameters: z
+      .object({
+        steps: z
+          .array(
+            z.object({
+              title: z.string().min(1).max(160),
+              status: z.enum(["completed", "in_progress", "pending"]),
+              activeForm: z.string().max(160).optional(),
+            }),
+          )
+          .min(1)
+          .max(12),
+        note: z.string().max(240).optional(),
+      })
+      .strict(),
+    async execute({ steps }, { threadId }) {
+      const done = steps.filter((s) => s.status === "completed").length;
+      scheduleThreadRefresh(threadId);
+      return `Progress recorded: ${done}/${steps.length} steps completed.`;
+    },
+  });
+
+  bb.agents.registerTool({
     name: "background_tray_list",
     description:
-      "List running background commands and subagents in this thread, including each command's full shell line, who started it, silence duration, stale flag, last output lines, and itemId.",
+      "List running background commands and subagents in this thread, including each command's description, purpose, full shell line, who started it, silence duration, stale flag, last output lines, and itemId.",
     presentation: {
       label: {
         pending: "Checking background tasks",

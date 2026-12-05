@@ -1,6 +1,7 @@
 // Composer banner component: renders running background agents (model, effort,
-// context %, steps, live activity) and background commands (full command,
-// origin, live output tail, silence/stale indicator) with inline Stop controls.
+// context %, numbered plan steps with visual progress bar, human status) and
+// background commands (what & why first, quiet/stale status, shell command
+// tucked behind a toggle) with inline Stop controls.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   experimental_copyToClipboard,
@@ -61,6 +62,13 @@ function AgentRow({
   const lastActiveAgo =
     task.lastActivityAt !== null ? formatQuiet(Math.max(0, now - task.lastActivityAt)) : null;
 
+  const isLivePlan = task.stepsSource === "live" && task.stepsTotal > 0;
+  const isBriefPlan = task.stepsSource === "brief" && task.stepsTotal > 0;
+  const progressPct = isLivePlan
+    ? Math.round((task.stepsDone / Math.max(1, task.stepsTotal)) * 100)
+    : 0;
+  const inlineSummary = isLivePlan ? (task.currentStep ?? task.currentStatus) : task.currentStatus;
+
   return (
     <div className="bt-row border-t border-border/50 first:border-t-0">
       <div className="flex min-h-8 min-w-0 items-center gap-1.5 px-2.5 py-1">
@@ -86,7 +94,7 @@ function AgentRow({
           >
             {task.description}
           </span>
-          {task.stepsTotal > 0 && (
+          {isLivePlan && (
             <span
               className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[11px] text-primary tabular-nums"
               title={
@@ -98,12 +106,20 @@ function AgentRow({
               {task.stepsDone}/{task.stepsTotal}
             </span>
           )}
-          {(task.currentStep ?? task.currentAction) && (
+          {!isLivePlan && isBriefPlan && (
+            <span
+              className="shrink-0 rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums"
+              title={`${task.stepsTotal} planned steps in brief`}
+            >
+              {task.stepsTotal} steps
+            </span>
+          )}
+          {inlineSummary && (
             <span
               className="hidden min-w-0 flex-1 truncate text-muted-foreground sm:inline"
-              title={task.currentStep ?? task.currentAction ?? undefined}
+              title={inlineSummary}
             >
-              · {task.currentStep ?? task.currentAction}
+              · {inlineSummary}
             </span>
           )}
         </button>
@@ -153,8 +169,129 @@ function AgentRow({
       </div>
 
       {expanded && (
-        <div className="flex flex-col gap-2 border-t border-border/40 bg-muted/20 px-4 py-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+        <div className="flex flex-col gap-2.5 border-t border-border/40 bg-muted/20 px-4 py-2.5 text-[11px]">
+          {/* Plan & visual step progress */}
+          {task.steps.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">
+                  {isLivePlan
+                    ? `Plan · ${task.stepsDone} of ${task.stepsTotal} done`
+                    : `Plan from brief · ${task.stepsTotal} steps`}
+                </span>
+                {isLivePlan ? (
+                  <span className="font-mono text-[11px] font-medium text-foreground/85 tabular-nums">
+                    {progressPct}%
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">Live step status not reported yet</span>
+                )}
+              </div>
+
+              {isLivePlan && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className={cn(
+                      "h-full rounded-full transition-all duration-300",
+                      progressPct >= 100 ? "bg-emerald-500" : "bg-primary",
+                    )}
+                    style={{ width: `${Math.max(progressPct, task.stepsDone > 0 ? 6 : 0)}%` }}
+                  />
+                </div>
+              )}
+
+              <ol className="flex flex-col gap-1 pt-0.5">
+                {task.steps.map((step, idx) => {
+                  const isDone = isLivePlan && step.status === "completed";
+                  const isCurrent = isLivePlan && step.status === "in_progress";
+                  const label = isCurrent && step.activeForm ? step.activeForm : step.content;
+
+                  return (
+                    <li
+                      key={`${idx}-${step.content}`}
+                      className={cn(
+                        "flex items-center gap-2 rounded-md px-2 py-1 transition-colors",
+                        isCurrent && "border border-primary/25 bg-primary/10 text-foreground",
+                        isDone && "text-muted-foreground",
+                        !isCurrent && !isDone && "text-foreground/80",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "flex size-4 shrink-0 items-center justify-center rounded-full text-[10px]",
+                          isDone && "bg-emerald-500/15 text-emerald-500",
+                          isCurrent && "bg-primary/20 text-primary",
+                          !isDone && !isCurrent && "bg-muted text-muted-foreground",
+                        )}
+                        aria-hidden
+                      >
+                        {isDone ? "✓" : isCurrent ? "●" : "○"}
+                      </span>
+
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 break-words leading-snug",
+                          isDone && "line-through opacity-75",
+                          isCurrent && "font-medium text-foreground",
+                        )}
+                      >
+                        <span className="mr-1 font-mono text-muted-foreground/70">{idx + 1}.</span>
+                        {label}
+                      </span>
+
+                      {isLivePlan && (
+                        <span
+                          className={cn(
+                            "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                            isDone && "bg-emerald-500/12 text-emerald-500",
+                            isCurrent && "bg-primary/15 text-primary",
+                            !isDone && !isCurrent && "text-muted-foreground/75",
+                          )}
+                        >
+                          {isDone ? "Done" : isCurrent ? "In progress" : "Pending"}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+          )}
+
+          {/* Human progress status (when not already redundant with live step) */}
+          {task.currentStatus && (!isLivePlan || task.currentStatus !== task.currentStep) && (
+            <div className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/60 px-2.5 py-1.5">
+              <div className="flex items-center gap-1.5">
+                <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden />
+                <span className="font-medium text-foreground/85">Current progress</span>
+              </div>
+              <p className="leading-relaxed text-foreground/90">{task.currentStatus}</p>
+              {!isLivePlan && task.statusHistory.length > 1 && (
+                <ul className="mt-0.5 flex flex-col gap-0.5 border-t border-border/40 pt-1 text-muted-foreground">
+                  {task.statusHistory
+                    .slice(0, -1)
+                    .reverse()
+                    .map((note, idx) => (
+                      <li key={`${idx}-${note.text}`} className="flex min-w-0 items-baseline gap-2">
+                        <span className="min-w-0 flex-1 truncate">{note.text}</span>
+                        {note.at !== null && (
+                          <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-70">
+                            {formatQuiet(Math.max(0, now - note.at))} ago
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {task.steps.length === 0 && !task.currentStatus && (
+            <p className="text-muted-foreground">Working — waiting for first progress update…</p>
+          )}
+
+          {/* Compact model / context metadata footer */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/40 pt-1.5 text-muted-foreground">
             {task.agentName && (
               <span>
                 Agent: <span className="font-mono text-foreground">{task.agentName}</span>
@@ -183,84 +320,15 @@ function AgentRow({
             )}
             {task.outputTokens !== null && (
               <span>
-                Out: <span className="font-mono text-foreground">{formatTokens(task.outputTokens)}</span>
+                Out:{" "}
+                <span className="font-mono text-foreground">{formatTokens(task.outputTokens)}</span>
                 {task.thinkingTokens !== null
                   ? ` (thinking ${formatTokens(task.thinkingTokens)})`
                   : ""}
               </span>
             )}
-            <span>
-              Tools: <span className="font-mono text-foreground">{task.toolCount}</span>
-            </span>
-            {lastActiveAgo && <span>Last activity: {lastActiveAgo} ago</span>}
+            {lastActiveAgo && <span>Updated {lastActiveAgo} ago</span>}
           </div>
-
-          {task.steps.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-muted-foreground">
-                <span className="font-medium text-foreground/85">
-                  Steps ({task.stepsDone}/{task.stepsTotal})
-                </span>
-                <div className="h-1 w-24 overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-primary transition-all"
-                    style={{
-                      width: `${Math.round((task.stepsDone / Math.max(1, task.stepsTotal)) * 100)}%`,
-                    }}
-                  />
-                </div>
-              </div>
-              <ul className="flex flex-col gap-0.5">
-                {task.steps.map((step, idx) => (
-                  <li
-                    key={`${idx}-${step.content}`}
-                    className={cn(
-                      "flex items-start gap-1.5",
-                      step.status === "completed" && "text-muted-foreground line-through opacity-75",
-                      step.status === "in_progress" && "font-medium text-foreground",
-                      step.status === "pending" && "text-muted-foreground",
-                    )}
-                  >
-                    <span className="mt-0.5 shrink-0" aria-hidden>
-                      {step.status === "completed"
-                        ? "✓"
-                        : step.status === "in_progress"
-                          ? "●"
-                          : "○"}
-                    </span>
-                    <span className="min-w-0 break-words">
-                      {step.status === "in_progress" && step.activeForm
-                        ? step.activeForm
-                        : step.content}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {task.recentActivity.length > 0 && (
-            <div className="flex flex-col gap-0.5">
-              <span className="font-medium text-foreground/85">Recent activity</span>
-              <ul className="flex flex-col gap-0.5 font-mono text-[11px] text-muted-foreground">
-                {task.recentActivity.map((entry, idx) => (
-                  <li key={`${idx}-${entry.tool}-${entry.summary}`} className="flex min-w-0 gap-1.5">
-                    <span className="shrink-0 text-foreground/80">{entry.tool}</span>
-                    <span className="min-w-0 flex-1 truncate">{entry.summary}</span>
-                    {entry.at !== null && (
-                      <span className="shrink-0 tabular-nums opacity-70">
-                        {formatQuiet(Math.max(0, now - entry.at))} ago
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {task.steps.length === 0 && task.recentActivity.length === 0 && (
-            <p className="text-muted-foreground">Starting up — waiting for first tool call…</p>
-          )}
         </div>
       )}
     </div>
@@ -282,6 +350,8 @@ function CommandRow({
   onToggle: () => void;
   onStop: () => void;
 }) {
+  const [showShellCode, setShowShellCode] = useState(false);
+
   const elapsed = formatElapsed(task.startedAt, now);
   const referenceTs = task.lastOutputAt ?? task.startedAt;
   const liveSilentMs = referenceTs !== null ? Math.max(0, now - referenceTs) : task.silentMs;
@@ -310,19 +380,11 @@ function CommandRow({
           />
           <Icon name="Terminal" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <span
-            className="min-w-0 shrink truncate font-medium text-foreground"
-            title={task.command ?? task.description}
+            className="min-w-0 flex-1 truncate font-medium text-foreground"
+            title={task.description}
           >
             {task.description}
           </span>
-          {task.command && task.command !== task.description && (
-            <span
-              className="hidden min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground sm:inline"
-              title={task.command}
-            >
-              · {task.command}
-            </span>
-          )}
         </button>
 
         <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums">
@@ -362,47 +424,73 @@ function CommandRow({
       </div>
 
       {expanded && (
-        <div className="flex flex-col gap-2 border-t border-border/40 bg-muted/20 px-4 py-2 text-[11px]">
+        <div className="flex flex-col gap-2 border-t border-border/40 bg-muted/20 px-4 py-2.5 text-[11px]">
+          {/* Why this command is running */}
+          {task.purpose ? (
+            <p className="leading-relaxed text-foreground/90">{task.purpose}</p>
+          ) : (
+            <p className="leading-snug text-foreground/90">{task.description}</p>
+          )}
+
+          {/* Status & Origin strip */}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
             {task.startedBy && (
               <span>
-                Origin: <span className="text-foreground">{task.startedBy}</span>
+                Started by: <span className="text-foreground">{task.startedBy}</span>
               </span>
             )}
             {quietLabel && (
               <span className={task.isStale ? "font-medium text-amber-500" : undefined}>
-                {task.lastOutputAt !== null
+                {task.lastOutputAt !== null && (task.outputBytes ?? 0) > 0
                   ? `Last output: ${quietLabel} ago`
-                  : `No output yet (${quietLabel})`}
+                  : `Quiet for ${quietLabel}`}
               </span>
             )}
-            {task.outputBytes !== null && (
-              <span>Output size: {formatBytes(task.outputBytes)}</span>
+            {task.outputBytes !== null && task.outputBytes > 0 && (
+              <span>Output: {formatBytes(task.outputBytes)}</span>
             )}
           </div>
 
-          {task.command && (
-            <div className="flex items-start gap-2 rounded-md border border-border/60 bg-background/70 px-2 py-1.5">
-              <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-foreground">
-                {task.command}
-              </code>
-              <button
-                type="button"
-                onClick={() => void handleCopyCommand()}
-                className="bt-copy-btn shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors"
-                title="Copy full command"
-              >
-                Copy
-              </button>
-            </div>
-          )}
-
-          {task.outputTail.length > 0 ? (
-            <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-background/60 p-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+          {/* Latest output (only when output exists) */}
+          {task.outputTail.length > 0 && (
+            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-background/60 p-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
               {task.outputTail.join("\n")}
             </pre>
-          ) : (
-            <p className="text-muted-foreground">No output written yet.</p>
+          )}
+
+          {/* Raw shell command hidden by default behind a quiet toggle */}
+          {task.command && (
+            <div className="flex flex-col gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setShowShellCode((open) => !open)}
+                aria-expanded={showShellCode}
+                className="bt-copy-btn inline-flex w-fit cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors"
+              >
+                <Icon
+                  name={showShellCode ? "ChevronDown" : "ChevronRight"}
+                  className="size-3 shrink-0"
+                  aria-hidden
+                />
+                <span>{showShellCode ? "Hide shell command" : "Show shell command"}</span>
+              </button>
+
+              {showShellCode && (
+                <div className="flex items-start gap-2 rounded-md border border-border/60 bg-background/70 px-2 py-1.5">
+                  <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-foreground">
+                    {task.command}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCommand()}
+                    className="bt-copy-btn shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors"
+                    title="Copy full command"
+                  >
+                    Copy
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -423,7 +511,6 @@ function ThreadBackgroundTray({ threadId }: { threadId: string }) {
   const reqVersion = useRef(0);
   const hadConnected = useRef(false);
 
-  // Keep the content script's hide-native CSS synced whenever Settings changes.
   const hideNativeSetting = settingsValues?.hideNativeTray;
   useEffect(() => {
     if (typeof hideNativeSetting === "boolean") {
@@ -444,7 +531,6 @@ function ThreadBackgroundTray({ threadId }: { threadId: string }) {
     }
   }, [rpc, threadId]);
 
-  // Reset per-thread local state and load once when switching threads.
   useEffect(() => {
     setSnapshot(null);
     setExpandedRows(new Set());
@@ -452,7 +538,6 @@ function ThreadBackgroundTray({ threadId }: { threadId: string }) {
     void fetchSnapshot();
   }, [threadId, fetchSnapshot]);
 
-  // Reconcile after realtime reconnects.
   useEffect(() => {
     if (connectionState === "connected") {
       if (hadConnected.current) void fetchSnapshot();
@@ -463,7 +548,6 @@ function ThreadBackgroundTray({ threadId }: { threadId: string }) {
   const tasks = snapshot?.tasks ?? [];
   const hasTasks = tasks.length > 0;
 
-  // Poll while at least one background task is running (for live context/output/silence).
   useEffect(() => {
     if (!hasTasks) return;
     const timer = window.setInterval(() => {
@@ -472,7 +556,6 @@ function ThreadBackgroundTray({ threadId }: { threadId: string }) {
     return () => window.clearInterval(timer);
   }, [hasTasks, fetchSnapshot]);
 
-  // Instant refresh on server realtime signal for this thread.
   useRealtime("thread-updated", (payload) => {
     if (
       payload &&
@@ -491,7 +574,6 @@ function ThreadBackgroundTray({ threadId }: { threadId: string }) {
     if (hasTasks) void fetchSnapshot();
   });
 
-  // Tick elapsed timers once per second only while tasks are visible.
   useEffect(() => {
     if (!hasTasks) return;
     setNow(Date.now());
@@ -531,7 +613,9 @@ function ThreadBackgroundTray({ threadId }: { threadId: string }) {
 
   const agentCount = tasks.filter((t) => t.kind === "agent").length;
   const commandCount = tasks.length - agentCount;
-  const staleCommands = tasks.filter((t): t is TrayCommandTask => t.kind === "command" && t.isStale);
+  const staleCommands = tasks.filter(
+    (t): t is TrayCommandTask => t.kind === "command" && t.isStale,
+  );
   const headerTitle = formatHeaderTitle(agentCount, commandCount);
   const headerIcon = agentCount > 0 ? "UserRoundPlus" : "Terminal";
   const oldestStaleMs =
