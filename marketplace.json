@@ -19,6 +19,11 @@
       "id": "token-usage-and-limits",
       "displayName": "Token Usage & Limits",
       "description": "Understand or control token, context-window, and provider-quota use."
+    },
+    {
+      "id": "agent-tools",
+      "displayName": "Agent Tools",
+      "description": "Set up the tools and MCP servers your agents use."
     }
   ],
   "collections": [
@@ -31,7 +36,8 @@
         "project-accounts",
         "file-explorer",
         "thread-ports",
-        "image-convert"
+        "image-convert",
+        "mcp-sync"
       ]
     }
   ],
@@ -196,6 +202,34 @@
           "url": "https://github.com/Navipro70/bb-plugins.git",
           "ref": "main",
           "subdir": "image-convert"
+        }
+      }
+    },
+    {
+      "id": "mcp-sync",
+      "displayName": "MCP Sync",
+      "description": "One shared MCP library for the agent providers enabled in bb: see where each server is installed and working, and install it anywhere in one click.",
+      "icon": "Plug",
+      "tags": [
+        "mcp",
+        "claude",
+        "codex",
+        "antigravity",
+        "providers"
+      ],
+      "author": {
+        "name": "Navipro70",
+        "github": "Navipro70",
+        "url": "https://github.com/Navipro70"
+      },
+      "category": "agent-tools",
+      "screenshots": [],
+      "overview": "## What you get\n\nOne list of MCP servers for every agent provider you enabled in bb: Claude\nCode, Codex, Antigravity, and also Gemini CLI and Cursor. Each server shows\nonce, with its state in each provider: connected, needs sign-in, failed,\ndisabled, or not installed.\n\n- **All MCPs**: one row per server and one column per provider. Install a\n  server into a provider with one click, or into every provider that lacks\n  it. A mark shows where a provider's copy differs from the shared version.\n- **A tab per provider**: working servers first, then installed ones that\n  fail or need sign-in, then library servers it does not have yet, with\n  **Install all missing**. For Claude Code it also lists what its plugins and\n  claude.ai connectors bring.\n- **Sign in** opens the provider's own browser sign-in for a remote server\n  (Claude Code and Codex); **Sign in to N** walks through all of them.\n\n## How the library works\n\nThe library fills itself from each provider's user-level MCP config and\nkeeps every server it has seen, so a server removed from one provider can be\ninstalled again. API keys in `env` and headers travel with a server; OAuth\nsign-ins belong to each provider. Only the providers enabled in Settings →\nProviders appear.\n\n## Requirements\n\nThe provider CLIs (`claude`, `codex`, `agy`) on the BB host. The library\nstays on that machine.\n",
+      "source": {
+        "git": {
+          "url": "https://github.com/Navipro70/bb-plugins.git",
+          "ref": "main",
+          "subdir": "mcp-sync"
         }
       }
     }
