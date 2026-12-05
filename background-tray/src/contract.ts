@@ -5,6 +5,9 @@ import { z } from "zod";
 export const stepStatusSchema = z.enum(["completed", "in_progress", "pending"]);
 export type StepStatus = z.infer<typeof stepStatusSchema>;
 
+export const stepsSourceSchema = z.enum(["live", "brief", "none"]);
+export type StepsSource = z.infer<typeof stepsSourceSchema>;
+
 export const stepItemSchema = z.object({
   content: z.string(),
   activeForm: z.string().nullable(),
@@ -12,12 +15,11 @@ export const stepItemSchema = z.object({
 });
 export type StepItem = z.infer<typeof stepItemSchema>;
 
-export const activityEntrySchema = z.object({
-  tool: z.string(),
-  summary: z.string(),
+export const statusNoteSchema = z.object({
+  text: z.string(),
   at: z.number().nullable(),
 });
-export type ActivityEntry = z.infer<typeof activityEntrySchema>;
+export type StatusNote = z.infer<typeof statusNoteSchema>;
 
 // ----------------------------------------------------------------- host RPC
 
@@ -47,7 +49,9 @@ export const hostAgentInspectSchema = z
     thinkingTokens: z.number().int().nullable(),
     toolCount: z.number().int(),
     steps: z.array(stepItemSchema),
-    recentActivity: z.array(activityEntrySchema),
+    stepsSource: stepsSourceSchema,
+    currentStatus: z.string().nullable(),
+    statusHistory: z.array(statusNoteSchema),
     lastActivityAt: z.number().nullable(),
     finished: z.boolean().nullable(),
   })
@@ -101,12 +105,13 @@ export const trayAgentTaskSchema = z.object({
   outputTokens: z.number().int().nullable(),
   thinkingTokens: z.number().int().nullable(),
   steps: z.array(stepItemSchema),
+  stepsSource: stepsSourceSchema,
   stepsDone: z.number().int(),
   stepsTotal: z.number().int(),
   currentStep: z.string().nullable(),
-  currentAction: z.string().nullable(),
+  currentStatus: z.string().nullable(),
+  statusHistory: z.array(statusNoteSchema),
   toolCount: z.number().int(),
-  recentActivity: z.array(activityEntrySchema),
   lastActivityAt: z.number().nullable(),
 });
 export type TrayAgentTask = z.infer<typeof trayAgentTaskSchema>;
@@ -115,6 +120,7 @@ export const trayCommandTaskSchema = z.object({
   kind: z.literal("command"),
   itemId: z.string(),
   description: z.string(),
+  purpose: z.string().nullable(),
   taskType: z.string(),
   taskStatus: z.string(),
   stoppable: z.boolean(),

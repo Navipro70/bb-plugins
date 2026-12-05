@@ -2,14 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   claudeProjectSlug,
   estimateContextWindow,
+  extractCommandPurpose,
+  extractHumanStatusLine,
   extractModelHintFromDetail,
   extractOutputFilePath,
+  extractPromptPlan,
   formatModelLabel,
   parseClaudeMeta,
   parseClaudeTranscript,
   parseCommandOutputTail,
   summarizeSteps,
-  summarizeToolUse,
 } from "./parse.js";
 
 describe("claudeProjectSlug", () => {
@@ -91,8 +93,56 @@ describe("parseClaudeMeta", () => {
   });
 });
 
+describe("extractPromptPlan", () => {
+  it("extracts numbered tasks under a Tasks/Steps/План heading", () => {
+    const prompt = [
+      "You are refactoring the scene.",
+      "",
+      "Tasks",
+      "1. `game/atmosphere.gd` — split render quality tiers from per-frame look",
+      "2. `game/audio.gd` — add rain and thunder layers",
+      "3. Update tests and run `tools/check.sh`",
+    ].join("\n");
+
+    expect(extractPromptPlan(prompt)).toEqual([
+      { content: "game/atmosphere.gd", activeForm: null, status: "pending" },
+      { content: "game/audio.gd", activeForm: null, status: "pending" },
+      { content: "Update tests and run tools/check.sh", activeForm: null, status: "pending" },
+    ]);
+  });
+
+  it("extracts Russian numbered steps under План", () => {
+    const prompt = "План:\n1. Собрать сцену\n2. Провести ревью\n3. Запустить тесты";
+    expect(extractPromptPlan(prompt).map((s) => s.content)).toEqual([
+      "Собрать сцену",
+      "Провести ревью",
+      "Запустить тесты",
+    ]);
+  });
+});
+
+describe("extractHumanStatusLine & extractCommandPurpose", () => {
+  it("extracts clean human status text and skips code-review finding dumps", () => {
+    expect(extractHumanStatusLine("Now running screenshot diffs.\n\nDetails...")).toBe(
+      "Now running screenshot diffs.",
+    );
+    expect(
+      extractHumanStatusLine("1. [blocker] CODE-14 /Users/dmitry/file.gd:92 (confidence 85)"),
+    ).toBeNull();
+  });
+
+  it("extracts command purpose without repeating description verbatim", () => {
+    const msg =
+      "Рефакторинг закончен, но 5-часовой лимит на 93 %. Оставшиеся три ревью запущу сам после сброса лимита в 01:50 UTC — таймер уже стоит.\n\n- Список изменений";
+    expect(extractCommandPurpose(msg, "Wait two hours")).toBe(
+      "Рефакторинг закончен, но 5-часовой лимит на 93 %. Оставшиеся три ревью запущу сам после сброса лимита в 01:50 UTC — таймер уже стоит.",
+    );
+    expect(extractCommandPurpose("Wait two hours", "Wait two hours")).toBeNull();
+  });
+});
+
 describe("parseClaudeTranscript", () => {
-  it("extracts latest model, live context fill, TodoWrite steps, and recent tool activity", () => {
+  it("extracts latest model, live context fill, TodoWrite steps, human status, and ignores <synthetic>", () => {
     const lines = [
       JSON.stringify({
         type: "assistant",
@@ -107,25 +157,21 @@ describe("parseClaudeTranscript", () => {
             output_tokens_details: { thinking_tokens: 200 },
           },
           content: [
+            { type: "text", text: "Checking existing layout before editing." },
             {
               type: "tool_use",
               name: "TodoWrite",
               input: {
                 todos: [
-                  { content: "Inspect schema", status: "completed" },
+                  { content: "Собрать сцену", status: "completed" },
                   {
-                    content: "Implement parser",
-                    activeForm: "Implementing parser",
+                    content: "Провести ревью",
+                    activeForm: "Провожу ревью",
                     status: "in_progress",
                   },
-                  { content: "Run tests", status: "pending" },
+                  { content: "Запустить тесты", status: "pending" },
                 ],
               },
-            },
-            {
-              type: "tool_use",
-              name: "Read",
-              input: { file_path: "/repo/src/parse.ts" },
             },
           ],
         },
@@ -143,6 +189,7 @@ describe("parseClaudeTranscript", () => {
             output_tokens_details: { thinking_tokens: 350 },
           },
           content: [
+            { type: "text", text: "Reviewing diff across changed scenes." },
             {
               type: "tool_use",
               name: "Bash",
@@ -156,7 +203,7 @@ describe("parseClaudeTranscript", () => {
         timestamp: "2026-12-05T16:01:40.000Z",
         message: {
           model: "<synthetic>",
-          content: [{ type: "text", text: "synthetic notice" }],
+          content: [{ type: "text", text: "" }],
         },
       }),
     ].join("\n");
@@ -166,17 +213,76 @@ describe("parseClaudeTranscript", () => {
     expect(parsed.contextTokens).toBe(166_505);
     expect(parsed.outputTokens).toBe(2_000);
     expect(parsed.thinkingTokens).toBe(550);
-    expect(parsed.toolCount).toBe(3);
-    expect(parsed.steps).toHaveLength(3);
-    expect(summarizeSteps(parsed.steps)).toEqual({
+    expect(parsed.toolCount).toBe(2);
+    expect(parsed.stepsSource).toBe("live");
+    expect(summarizeSteps(parsed.steps, parsed.stepsSource)).toEqual({
       stepsDone: 1,
       stepsTotal: 3,
-      currentStep: "Implementing parser",
+      currentStep: "Провожу ревью",
     });
-    expect(parsed.recentActivity.map((a) => `${a.tool}: ${a.summary}`)).toEqual([
-      "Read: src/parse.ts",
-      "Bash: Run parser unit tests",
+    expect(parsed.currentStatus).toBe("Reviewing diff across changed scenes.");
+    expect(parsed.statusHistory.map((s) => s.text)).toEqual([
+      "Checking existing layout before editing.",
+      "Reviewing diff across changed scenes.",
     ]);
+  });
+
+  it("reads background_tray_progress calls as live steps", () => {
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              name: "mcp__bb-bridge__background_tray_progress",
+              input: {
+                steps: [
+                  { title: "Собрать сцену", status: "completed" },
+                  { title: "Провести ревью", status: "in_progress" },
+                ],
+                note: "Checking camera rig",
+              },
+            },
+          ],
+        },
+      }),
+    ].join("\n");
+
+    const parsed = parseClaudeTranscript(lines);
+    expect(parsed.stepsSource).toBe("live");
+    expect(summarizeSteps(parsed.steps, parsed.stepsSource)).toEqual({
+      stepsDone: 1,
+      stepsTotal: 2,
+      currentStep: "Провести ревью",
+    });
+    expect(parsed.currentStatus).toBe("Checking camera rig");
+  });
+
+  it("falls back to numbered steps from the initial prompt brief when no live todos exist", () => {
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        message: {
+          content: "Tasks\n1. Build the city scene\n2. Run visual review\n3. Shrink debt ratchet",
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [{ type: "text", text: "Capturing before screenshots." }],
+        },
+      }),
+    ].join("\n");
+
+    const parsed = parseClaudeTranscript(lines);
+    expect(parsed.stepsSource).toBe("brief");
+    expect(parsed.steps.map((s) => s.content)).toEqual([
+      "Build the city scene",
+      "Run visual review",
+      "Shrink debt ratchet",
+    ]);
+    expect(parsed.currentStatus).toBe("Capturing before screenshots.");
   });
 
   it("tracks TaskCreate and TaskUpdate when TodoWrite is absent", () => {
@@ -200,18 +306,11 @@ describe("parseClaudeTranscript", () => {
           ],
         },
       }),
-      JSON.stringify({
-        type: "assistant",
-        timestamp: "2026-12-05T16:01:40.000Z",
-        message: {
-          model: "<synthetic>",
-          content: [{ type: "text", text: "synthetic notice" }],
-        },
-      }),
     ].join("\n");
 
     const parsed = parseClaudeTranscript(lines);
-    expect(summarizeSteps(parsed.steps)).toEqual({
+    expect(parsed.stepsSource).toBe("live");
+    expect(summarizeSteps(parsed.steps, parsed.stepsSource)).toEqual({
       stepsDone: 1,
       stepsTotal: 2,
       currentStep: "Writing migration",
@@ -225,12 +324,5 @@ describe("parseCommandOutputTail", () => {
     const result = parseCommandOutputTail(raw, 10);
     expect(result.lines).toEqual(["READY on :5173", "line 2", "[killed]"]);
     expect(result.killedMarker).toBe(true);
-  });
-});
-
-describe("summarizeToolUse", () => {
-  it("produces readable compact summaries", () => {
-    expect(summarizeToolUse("Edit", { file_path: "/a/b/c/tray.tsx" })).toBe("c/tray.tsx");
-    expect(summarizeToolUse("Grep", { pattern: "TODO", path: "/a/b/src" })).toBe("TODO in b/src");
   });
 });

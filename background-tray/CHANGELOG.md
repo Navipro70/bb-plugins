@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 — 2026-12-06
+
+- Replaced raw subagent tool/bash lists with structured numbered plan steps,
+  status badges (`Done`, `In progress`, `Pending`), a visual progress bar, and
+  concise human progress updates.
+- Added the `background_tray_progress` agent tool and automatic fallback
+  extraction of numbered task plans from subagent briefs (`Tasks` / `Steps` /
+  `Plan` / `Задачи` / `Шаги` / `План`).
+- Simplified background command rows to show description and purpose ("why it
+  is running", extracted from the surrounding agent explanation) while hiding
+  raw shell code behind a collapsible **Show shell command** toggle.
+
 ## 0.1.0 — 2026-12-05
 
 - Initial release: composer tray for running background agents (model,

@@ -1,10 +1,13 @@
-// Pure parsers for Claude Code subagent metadata/transcripts, bash output
-// tails, BB thread events, model labels, and context-window estimation.
-import type { ActivityEntry, StepItem, StepStatus } from "./contract.js";
+// Pure parsers for Claude Code subagent metadata/transcripts, prompt task
+// plans, human status updates, bash output tails, command purpose notes,
+// model labels, and context-window estimation.
+import type { StatusNote, StepItem, StepsSource, StepStatus } from "./contract.js";
 
-const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+const ANSI_ESCAPE_RE =
+  /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 const MAX_LINE_LEN = 240;
-const MAX_RECENT_ACTIVITY = 6;
+const MAX_STATUS_HISTORY = 4;
+const MAX_PROMPT_PLAN_STEPS = 10;
 
 export function isAgentTaskType(taskType: string): boolean {
   const lower = taskType.toLowerCase();
@@ -47,13 +50,11 @@ export function formatModelLabel(
   const raw = (model ?? alias ?? "").trim();
   if (!raw) return null;
 
-  // Strip provider prefixes and date suffixes like -20250514 or [1m].
   const clean = raw
     .replace(/^anthropic\//i, "")
     .replace(/\[[^\]]+\]$/, "")
     .replace(/-\d{8}$/, "");
 
-  // claude-opus-5-5 -> Opus 5.5, claude-fable-5-2 -> Fable 5.2, claude-sonnet-4-6 -> Sonnet 4.6
   const claude = clean.match(/^claude-([a-z]+)-(\d+)(?:-(\d+))?/i);
   if (claude) {
     const family = claude[1]!.charAt(0).toUpperCase() + claude[1]!.slice(1).toLowerCase();
@@ -61,12 +62,10 @@ export function formatModelLabel(
     return `${family} ${version}`;
   }
 
-  // Short alias like "opus", "sonnet", "haiku"
   if (/^(opus|sonnet|haiku|fable)$/i.test(clean)) {
     return clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase();
   }
 
-  // GPT / o-series / Gemini models
   if (/^gpt-/i.test(clean)) return clean.toUpperCase().replace("GPT-", "GPT-");
   const gemini = clean.match(/^gemini-(.+)$/i);
   if (gemini) return `Gemini ${gemini[1]}`;
@@ -122,71 +121,147 @@ export function parseClaudeMeta(raw: string): ParsedMeta | null {
   }
 }
 
-export function summarizeToolUse(name: string, input: unknown): string {
-  const args = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
-  const str = (key: string) => (typeof args[key] === "string" ? args[key].trim() : "");
-  const clip = (value: string, max = 72) => {
-    const oneLine = value.replace(/\s+/g, " ").trim();
-    return oneLine.length <= max ? oneLine : `${oneLine.slice(0, max - 1)}…`;
-  };
-  const shortPath = (p: string) => {
-    const parts = p.split("/").filter(Boolean);
-    return parts.length <= 2 ? p : parts.slice(-2).join("/");
-  };
-
-  switch (name) {
-    case "Bash":
-    case "run_command": {
-      const desc = str("description") || str("toolSummary");
-      if (desc) return clip(desc);
-      const cmd = str("command") || str("CommandLine");
-      return cmd ? clip(cmd) : "Shell command";
-    }
-    case "Read":
-    case "read_file": {
-      const p = str("file_path") || str("Path");
-      return p ? shortPath(p) : "Read file";
-    }
-    case "Edit":
-    case "MultiEdit":
-    case "Write":
-    case "edit_file":
-    case "write_file": {
-      const p = str("file_path") || str("Path");
-      return p ? shortPath(p) : name;
-    }
-    case "Grep":
-    case "Glob": {
-      const pat = str("pattern");
-      const p = str("path");
-      if (pat && p) return clip(`${pat} in ${shortPath(p)}`);
-      return pat ? clip(pat) : name;
-    }
-    case "WebFetch":
-    case "WebSearch": {
-      const q = str("query") || str("url");
-      return q ? clip(q) : name;
-    }
-    case "TodoWrite":
-      return "Update steps";
-    case "TaskCreate":
-      return clip(str("subject") || "Create step");
-    case "TaskUpdate":
-      return clip(str("subject") || str("status") || "Update step");
-    case "Agent":
-    case "Task":
-      return clip(str("description") || "Subagent");
-    default: {
-      const hint = str("description") || str("query") || str("path") || str("file_path") || str("url");
-      return hint ? clip(hint) : name;
-    }
-  }
-}
-
 function normalizeStepStatus(raw: unknown): StepStatus {
   if (raw === "completed" || raw === "done") return "completed";
   if (raw === "in_progress" || raw === "in-progress" || raw === "active") return "in_progress";
   return "pending";
+}
+
+/** Condense a markdown paragraph or bullet into a clean single-line step label. */
+function condenseStepTitle(raw: string, maxLen = 88): string {
+  const cleaned = raw
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+
+  // Prefer the leading clause before an em-dash or colon if it is descriptive.
+  const clauseMatch = cleaned.match(/^([^—\n]{12,78}?)(?:\s+[—–]\s+|\.\s+)/);
+  const candidate = clauseMatch?.[1]?.trim() ?? cleaned;
+  if (candidate.length <= maxLen) return candidate;
+  return `${candidate.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+/**
+ * Extract a numbered plan from a subagent's initial prompt brief when the
+ * subagent has not yet emitted live TodoWrite / TaskCreate / progress updates.
+ * Looks for a Tasks / Steps / Plan / Задачи / Шаги / План heading followed by
+ * `1. ...`, `2. ...` lines (or a standalone top-level numbered list of 2+ items).
+ */
+export function extractPromptPlan(prompt: string | null | undefined): StepItem[] {
+  if (!prompt) return [];
+  const lines = prompt.replace(/\r\n/g, "\n").split("\n");
+
+  const headingRe =
+    /^(?:#{1,4}\s*)?(?:\*\*)?(tasks?|steps?|plan|checklist|deliverables?|задачи|шаги|план)(?:\*\*)?:?\s*$/i;
+  const numberedRe = /^\s*(\d{1,2})[.)]\s+(.+)$/;
+
+  const collectFrom = (startIndex: number): StepItem[] => {
+    const items: StepItem[] = [];
+    let expectedNum = 1;
+    let blankRun = 0;
+
+    for (let i = startIndex; i < lines.length && items.length < MAX_PROMPT_PLAN_STEPS; i += 1) {
+      const line = lines[i] ?? "";
+      const trimmed = line.trim();
+      if (!trimmed) {
+        blankRun += 1;
+        if (items.length > 0 && blankRun >= 2) break;
+        continue;
+      }
+      blankRun = 0;
+      // Stop on a new markdown heading after we already started collecting.
+      if (items.length > 0 && /^#{1,4}\s+/.test(trimmed)) break;
+
+      const match = line.match(numberedRe);
+      if (match) {
+        const num = Number.parseInt(match[1]!, 10);
+        if (num === expectedNum || (items.length === 0 && num === 1)) {
+          const title = condenseStepTitle(match[2]!);
+          if (title) {
+            items.push({ content: title, activeForm: null, status: "pending" });
+            expectedNum = num + 1;
+          }
+        }
+      }
+    }
+    return items.length >= 2 ? items : [];
+  };
+
+  // Pass 1: numbered list directly under an explicit Tasks/Steps/Plan heading.
+  for (let i = 0; i < lines.length; i += 1) {
+    if (headingRe.test((lines[i] ?? "").trim())) {
+      const found = collectFrom(i + 1);
+      if (found.length >= 2) return found;
+    }
+  }
+
+  // Pass 2: first standalone top-level numbered list starting at `1.` with 2+ items.
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^\s*1[.)]\s+\S/.test(lines[i] ?? "")) {
+      const found = collectFrom(i);
+      if (found.length >= 2) return found;
+    }
+  }
+
+  return [];
+}
+
+/** Extract a concise human status sentence from an assistant text or reasoning block. */
+export function extractHumanStatusLine(raw: string | null | undefined, maxLen = 140): string | null {
+  if (!raw) return null;
+  // Drop fenced code blocks and leading/trailing noise.
+  const withoutCode = raw.replace(/```[\s\S]*?```/g, " ").trim();
+  if (!withoutCode) return null;
+
+  // Take the first non-empty non-list/non-heading paragraph line.
+  const firstPara = withoutCode
+    .split(/\n\s*\n/)[0]
+    ?.replace(/\*\*/g, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!firstPara) return null;
+
+  // Skip raw code-review finding dumps like "1. [blocker] CODE-14 /Users/..."
+  if (/^\d+\.\s*\[(?:blocker|major|minor|nit)/i.test(firstPara)) return null;
+
+  if (firstPara.length <= maxLen) return firstPara;
+  const sentenceEnd = firstPara.slice(0, maxLen).search(/[.!?]\s+[^.!?]*$/);
+  if (sentenceEnd >= 32) return firstPara.slice(0, sentenceEnd + 1);
+  return `${firstPara.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+/** Condense an agent's reasoning/message around a background command into a clean "why" note. */
+export function extractCommandPurpose(
+  raw: string | null | undefined,
+  description?: string | null,
+  maxLen = 220,
+): string | null {
+  if (!raw) return null;
+  const withoutCode = raw.replace(/```[\s\S]*?```/g, " ").trim();
+  if (!withoutCode) return null;
+
+  const firstPara = withoutCode
+    .split(/\n\s*\n/)[0]
+    ?.replace(/^#+\s+/, "")
+    .replace(/\*\*/g, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!firstPara || firstPara.length < 10) return null;
+
+  // Don't repeat the description verbatim.
+  if (description && firstPara.toLowerCase() === description.trim().toLowerCase()) {
+    return null;
+  }
+
+  if (firstPara.length <= maxLen) return firstPara;
+  const cutoff = firstPara.slice(0, maxLen);
+  const lastPeriod = Math.max(cutoff.lastIndexOf(". "), cutoff.lastIndexOf("! "), cutoff.lastIndexOf("? "));
+  if (lastPeriod >= 40) return cutoff.slice(0, lastPeriod + 1).trim();
+  return `${cutoff.trimEnd()}…`;
 }
 
 export interface ParsedTranscript {
@@ -196,14 +271,44 @@ export interface ParsedTranscript {
   thinkingTokens: number | null;
   toolCount: number;
   steps: StepItem[];
-  recentActivity: ActivityEntry[];
+  stepsSource: StepsSource;
+  currentStatus: string | null;
+  statusHistory: StatusNote[];
   lastTimestampMs: number | null;
 }
 
+function parseProgressStepsArray(rawSteps: unknown): StepItem[] | null {
+  if (!Array.isArray(rawSteps)) return null;
+  const parsed: StepItem[] = [];
+  for (const item of rawSteps) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    const text =
+      typeof entry.content === "string" && entry.content.trim() !== ""
+        ? entry.content.trim()
+        : typeof entry.title === "string" && entry.title.trim() !== ""
+          ? entry.title.trim()
+          : "";
+    if (!text) continue;
+    const activeForm =
+      typeof entry.activeForm === "string" && entry.activeForm.trim() !== ""
+        ? entry.activeForm.trim()
+        : null;
+    parsed.push({
+      content: text,
+      activeForm,
+      status: normalizeStepStatus(entry.status),
+    });
+  }
+  return parsed.length > 0 ? parsed : null;
+}
+
 /**
- * Parse a Claude Code subagent JSONL transcript (full or incremental lines).
- * Extracts the latest resolved model, live context tokens, output/thinking tokens,
- * TodoWrite / TaskCreate / TaskUpdate steps, and recent tool calls.
+ * Parse a Claude Code subagent JSONL transcript.
+ * Extracts resolved model, live context tokens, output/thinking tokens,
+ * structured steps (from TodoWrite, TaskCreate/TaskUpdate, background_tray_progress,
+ * or the initial prompt's numbered task list as fallback), and concise human
+ * status updates (never raw tool/bash logs).
  */
 export function parseClaudeTranscript(raw: string): ParsedTranscript {
   let model: string | null = null;
@@ -214,12 +319,21 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
   let hasThinkingTokens = false;
   let toolCount = 0;
   let lastTimestampMs: number | null = null;
+  let firstUserPrompt: string | null = null;
 
-  // TodoWrite replaces the full checklist; TaskCreate/TaskUpdate mutate keyed tasks.
-  let todoWriteSteps: StepItem[] | null = null;
+  let liveListSteps: StepItem[] | null = null;
   const taskSteps = new Map<string, StepItem>();
   let nextTaskKey = 1;
-  const recent: ActivityEntry[] = [];
+  const statusHistory: StatusNote[] = [];
+  let latestThinkingStatus: string | null = null;
+
+  const pushStatus = (text: string | null, at: number | null) => {
+    if (!text) return;
+    const last = statusHistory.at(-1);
+    if (last && last.text === text) return;
+    statusHistory.push({ text, at });
+    if (statusHistory.length > MAX_STATUS_HISTORY) statusHistory.shift();
+  };
 
   const lines = raw.split(/\r?\n/);
   for (const line of lines) {
@@ -247,6 +361,19 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
     const msg = row.message;
     if (!msg || typeof msg !== "object") continue;
     const message = msg as Record<string, unknown>;
+
+    // Capture the initial task prompt once for brief-plan fallback.
+    if (firstUserPrompt === null && row.type === "user" && !row.isMeta) {
+      if (typeof message.content === "string" && message.content.trim() !== "") {
+        firstUserPrompt = message.content;
+      } else if (Array.isArray(message.content)) {
+        const textBlock = message.content.find(
+          (b): b is { type: string; text: string } =>
+            Boolean(b && typeof b === "object" && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string"),
+        );
+        if (textBlock?.text.trim()) firstUserPrompt = textBlock.text;
+      }
+    }
 
     if (
       typeof message.model === "string" &&
@@ -286,6 +413,19 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
     for (const block of content) {
       if (!block || typeof block !== "object") continue;
       const b = block as Record<string, unknown>;
+
+      if (b.type === "text" && typeof b.text === "string" && row.type === "assistant") {
+        const summary = extractHumanStatusLine(b.text);
+        if (summary) pushStatus(summary, tsMs);
+        continue;
+      }
+
+      if (b.type === "thinking" && typeof b.thinking === "string" && row.type === "assistant") {
+        const summary = extractHumanStatusLine(b.thinking, 120);
+        if (summary) latestThinkingStatus = summary;
+        continue;
+      }
+
       if (b.type !== "tool_use" || typeof b.name !== "string") continue;
 
       const toolName = b.name;
@@ -293,25 +433,18 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
       toolCount += 1;
 
       if (toolName === "TodoWrite" && input && typeof input === "object") {
-        const todos = (input as Record<string, unknown>).todos;
-        if (Array.isArray(todos)) {
-          const parsed: StepItem[] = [];
-          for (const item of todos) {
-            if (!item || typeof item !== "object") continue;
-            const entry = item as Record<string, unknown>;
-            const text = typeof entry.content === "string" ? entry.content.trim() : "";
-            if (!text) continue;
-            const activeForm =
-              typeof entry.activeForm === "string" && entry.activeForm.trim() !== ""
-                ? entry.activeForm.trim()
-                : null;
-            parsed.push({
-              content: text,
-              activeForm,
-              status: normalizeStepStatus(entry.status),
-            });
-          }
-          todoWriteSteps = parsed;
+        const parsed = parseProgressStepsArray((input as Record<string, unknown>).todos);
+        if (parsed) liveListSteps = parsed;
+      } else if (
+        (toolName === "background_tray_progress" || toolName.endsWith("__background_tray_progress")) &&
+        input &&
+        typeof input === "object"
+      ) {
+        const obj = input as Record<string, unknown>;
+        const parsed = parseProgressStepsArray(obj.steps);
+        if (parsed) liveListSteps = parsed;
+        if (typeof obj.note === "string" && obj.note.trim() !== "") {
+          pushStatus(extractHumanStatusLine(obj.note), tsMs);
         }
       } else if (toolName === "TaskCreate" && input && typeof input === "object") {
         const entry = input as Record<string, unknown>;
@@ -351,24 +484,34 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
                 typeof entry.activeForm === "string" && entry.activeForm.trim() !== ""
                   ? entry.activeForm.trim()
                   : existing.activeForm,
-              status: entry.status !== undefined ? normalizeStepStatus(entry.status) : existing.status,
+              status:
+                entry.status !== undefined ? normalizeStepStatus(entry.status) : existing.status,
             });
           }
         }
       }
-
-      if (toolName !== "TodoWrite") {
-        recent.push({
-          tool: toolName,
-          summary: summarizeToolUse(toolName, input),
-          at: tsMs,
-        });
-        if (recent.length > MAX_RECENT_ACTIVITY) recent.shift();
-      }
     }
   }
 
-  const steps = todoWriteSteps !== null ? todoWriteSteps : [...taskSteps.values()];
+  let steps: StepItem[] = [];
+  let stepsSource: StepsSource = "none";
+
+  if (liveListSteps !== null && liveListSteps.length > 0) {
+    steps = liveListSteps;
+    stepsSource = "live";
+  } else if (taskSteps.size > 0) {
+    steps = [...taskSteps.values()];
+    stepsSource = "live";
+  } else {
+    const promptSteps = extractPromptPlan(firstUserPrompt);
+    if (promptSteps.length > 0) {
+      steps = promptSteps;
+      stepsSource = "brief";
+    }
+  }
+
+  const currentStatus = statusHistory.at(-1)?.text ?? latestThinkingStatus;
+
   return {
     model,
     contextTokens,
@@ -376,7 +519,9 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
     thinkingTokens: hasThinkingTokens ? totalThinkingTokens : null,
     toolCount,
     steps,
-    recentActivity: recent,
+    stepsSource,
+    currentStatus,
+    statusHistory,
     lastTimestampMs,
   };
 }
@@ -399,12 +544,18 @@ export function parseCommandOutputTail(
   return { lines: tail, killedMarker };
 }
 
-export function summarizeSteps(steps: readonly StepItem[]): {
+export function summarizeSteps(
+  steps: readonly StepItem[],
+  stepsSource: StepsSource = "live",
+): {
   stepsDone: number;
   stepsTotal: number;
   currentStep: string | null;
 } {
   const stepsTotal = steps.length;
+  if (stepsSource !== "live") {
+    return { stepsDone: 0, stepsTotal, currentStep: null };
+  }
   let stepsDone = 0;
   let inProgress: StepItem | null = null;
   let firstPending: StepItem | null = null;

@@ -1,30 +1,32 @@
 # Background Tray
 
 A [bb](https://getbb.app) plugin that puts live subagent metadata (model,
-reasoning effort, context fill, steps, and recent activity) and inspectable
-background shell commands (full command, origin, live output tail, stale
-detection, and Stop) right above the thread composer.
+reasoning effort, context fill, numbered plan steps with a visual progress bar,
+and human status updates) and readable background shell commands (description,
+purpose, origin, quiet/stuck detection, and Stop — with raw shell code tucked
+away) right above the thread composer.
 
 ## Features
 
 - **Subagent rows**: resolved model + reasoning effort (`Opus 5.5 · high`),
-  live context tokens and fill percentage, step counter (`2/4`) from
-  `TodoWrite` / `TaskCreate`, latest tool call fallback, elapsed time, and
-  inline **Stop**.
-- **Expandable subagent drawer**: agent name/type, exact model ID, reasoning
-  effort, context/output/thinking tokens, full step checklist with progress
-  bar, and recent tool calls.
-- **Background command rows**: description, full shell command preview, amber
+  live context tokens and fill percentage, step counter (`1/3`) from
+  `TodoWrite` / `TaskCreate` / `background_tray_progress`, current human
+  status, elapsed time, and inline **Stop**.
+- **Expandable subagent plan**: visual progress bar (`33%`), numbered step list
+  with `Done` / `In progress` / `Pending` badges (falling back to numbered
+  plans parsed from the task brief), concise human progress note, and compact
+  model/reasoning/context footer.
+- **Background command rows**: clean description without raw shell noise, amber
   `quiet Nm` badge when silent past the configured threshold, elapsed time, and
   inline **Stop**.
-- **Expandable command drawer**: full shell command with **Copy**, origin (main
-  agent or parent subagent), silence duration, output size, and ANSI-stripped
-  output tail.
+- **Expandable command details**: why the command is running (from the agent's
+  surrounding explanation), origin (main agent or parent subagent), silence
+  duration, output tail when present, and a collapsed **Show shell command**
+  toggle with **Copy**.
 - **No duplicate native card**: hides BB's built-in background tasks card above
   the composer by default (toggleable in plugin settings).
-- **Agent tools and CLI**: `background_tray_list`, `background_tray_stop`, and
-  `bb background-tray list|stop` let agents inspect active background commands
-  and cleanly stop obsolete or hung ones.
+- **Agent tools and CLI**: `background_tray_progress`, `background_tray_list`,
+  `background_tray_stop`, and `bb background-tray list|stop`.
 
 ## Install
 
@@ -51,8 +53,8 @@ Configure in **Settings -> Installed plugins -> Background Tray** or with
 - `staleMinutes` (default `5`, range `1–120`): mark a silent background command
   as possibly stuck after this many minutes without new output.
 - `stepInstructions` (default `true`): inject short instructions guiding lead
-  agents and subagents to track multi-step tasks with todos and clean up
-  obsolete background commands.
+  agents and subagents to track multi-step plans and clean up obsolete
+  background commands.
 
 ## CLI
 

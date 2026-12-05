@@ -166,7 +166,9 @@ async function inspectAgent(task: HostTaskRequest): Promise<HostAgentInspect> {
       thinkingTokens: null,
       toolCount: 0,
       steps: [],
-      recentActivity: [],
+      stepsSource: "none",
+      currentStatus: null,
+      statusHistory: [],
       lastActivityAt: null,
       finished: null,
     };
@@ -195,7 +197,9 @@ async function inspectAgent(task: HostTaskRequest): Promise<HostAgentInspect> {
     thinkingTokens: parsed?.thinkingTokens ?? null,
     toolCount: parsed?.toolCount ?? 0,
     steps: parsed?.steps ?? [],
-    recentActivity: parsed?.recentActivity ?? [],
+    stepsSource: parsed?.stepsSource ?? "none",
+    currentStatus: parsed?.currentStatus ?? null,
+    statusHistory: parsed?.statusHistory ?? [],
     lastActivityAt: lastActivityAt === null ? null : Math.round(lastActivityAt),
     finished: meta?.finished ?? null,
   };
