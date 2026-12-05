@@ -37,7 +37,8 @@
         "file-explorer",
         "thread-ports",
         "image-convert",
-        "mcp-sync"
+        "mcp-sync",
+        "background-tray"
       ]
     }
   ],
@@ -230,6 +231,34 @@
           "url": "https://github.com/Navipro70/bb-plugins.git",
           "ref": "main",
           "subdir": "mcp-sync"
+        }
+      }
+    },
+    {
+      "id": "background-tray",
+      "displayName": "Background Tray",
+      "description": "Live model, effort, context, steps, and output for background agents and commands above the composer, with stale-command detection and Stop.",
+      "icon": "ListTodo",
+      "tags": [
+        "subagents",
+        "background-tasks",
+        "composer",
+        "monitoring",
+        "claude"
+      ],
+      "author": {
+        "name": "Navipro70",
+        "github": "Navipro70",
+        "url": "https://github.com/Navipro70"
+      },
+      "category": "thread-content",
+      "screenshots": [],
+      "overview": "## What you get\n\nA richer tray above the composer for every running background agent and\nbackground shell command in the open thread.\n\n- **Subagents at a glance.** Each running subagent shows its resolved model and\n  reasoning effort (for example `Opus 5.5 · high`), live context fill (`167k\n  17%`, tinted amber at 70%+ and red at 85%+), step progress (`2/4`) or current\n  tool call, elapsed time, and **Stop**.\n- **Expandable subagent details.** Click any subagent row for its agent name\n  and type, model, reasoning effort, context and output/thinking token counts,\n  live step checklist (`TodoWrite` / `TaskCreate` / `TaskUpdate`), and recent\n  tool calls.\n- **Background commands with stale detection.** Each running command shows its\n  description, elapsed time, a `quiet Nm` amber pill once it stops producing\n  output past your threshold (default 5 minutes), and **Stop**. Expand a row to\n  see the full shell command (with **Copy**), who started it (main agent or a\n  specific subagent), time since last output, and the latest lines of output.\n- **One tray, no duplicate.** Hides BB's built-in background tasks card by\n  default (`hideNativeTray` setting) so only Background Tray sits above the\n  composer.\n- **Agent tools and CLI.** `bb background-tray list|stop` and the\n  `background_tray_list` / `background_tray_stop` tools let agents inspect\n  quiet or stuck background commands and stop obsolete ones cleanly. An\n  optional instruction snippet guides lead agents and subagents to track\n  multi-step work with todos.\n\n## How it works\n\nThe server queries BB's `experimental_backgroundTasks` API and correlates each\ntask with the thread's event stream (`delegation` and `commandExecution` items)\nto find the full command line, caller, and output file. A host worker on the\nthread's machine reads Claude Code's `agent-*.meta.json` and `agent-*.jsonl`\nfiles (cached by size and mtime) for model, reasoning effort, live context\ntokens, and steps, and tails background command `.output` files for live output\nand silence time. Nothing leaves the machine.\n\n## Requirements\n\n- BB 0.51 or newer (uses `experimental_backgroundTasks` and composer banners).\n- Model, effort, live context fill, and `TodoWrite` steps read Claude Code's\n  local subagent files; other providers still show task descriptions, live BB\n  events, and **Stop**.\n",
+      "source": {
+        "git": {
+          "url": "https://github.com/Navipro70/bb-plugins.git",
+          "ref": "main",
+          "subdir": "background-tray"
         }
       }
     }
