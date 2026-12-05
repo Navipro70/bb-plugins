@@ -12,6 +12,7 @@ bb plugin install project-rail@navipro-plugins
 bb plugin install project-accounts@navipro-plugins
 bb plugin install file-explorer@navipro-plugins
 bb plugin install image-convert@navipro-plugins
+bb plugin install mcp-sync@navipro-plugins
 ```
 
 `bb marketplace refresh navipro-plugins` re-reads the catalog; it never
@@ -60,6 +61,14 @@ Attach iPhone photos in BB: HEIC/HEIF, AVIF, TIFF and BMP attachments are
 converted to JPEG or PNG with macOS `sips` before upload. It steps aside for
 each format once BB converts it itself, and `bb image-convert status` says
 when to remove it.
+
+### [MCP Sync](./mcp-sync)
+
+One MCP library for the providers enabled in bb (Claude Code, Codex,
+Antigravity, Gemini CLI, Cursor): each server once, with its state per
+provider, one-click install into a provider or everywhere, Install all
+missing, and browser sign-in. API keys in env and headers travel with a
+server.
 
 ## Layout
 
