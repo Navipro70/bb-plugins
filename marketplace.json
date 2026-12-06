@@ -38,7 +38,8 @@
         "thread-ports",
         "image-convert",
         "mcp-sync",
-        "background-tray"
+        "background-tray",
+        "usage-hud"
       ]
     }
   ],
@@ -259,6 +260,35 @@
           "url": "https://github.com/Navipro70/bb-plugins.git",
           "ref": "main",
           "subdir": "background-tray"
+        }
+      }
+    },
+    {
+      "id": "usage-hud",
+      "displayName": "Usage HUD",
+      "description": "Antigravity 5h/7d quotas, per-provider visibility controls in the sidebar usage card, and a live 5-hour limit pill in the thread composer.",
+      "icon": "ChartColumn",
+      "tags": [
+        "usage",
+        "quota",
+        "limits",
+        "antigravity",
+        "claude",
+        "composer"
+      ],
+      "author": {
+        "name": "Navipro70",
+        "github": "Navipro70",
+        "url": "https://github.com/Navipro70"
+      },
+      "category": "token-usage-and-limits",
+      "screenshots": [],
+      "overview": "## What you get\n\n- **Antigravity 5h & 7d quotas.** Reads Gemini and Claude & GPT five-hour and\n  weekly windows through `agy usage --json` without accessing macOS Keychain,\n  and publishes them over BB's `provider-usage.v1` contract.\n- **Per-provider visibility filter.** Hide providers you do not use (such as\n  Codex) in one click from the filter menu in the sidebar usage card or in\n  plugin settings.\n- **Contextual 5-hour limit pill in the composer.** A compact quota ring and\n  countdown right inside the thread and new-thread composer that adapts to your\n  active provider and model (Claude Code 5h, Antigravity Gemini 5h, or\n  Antigravity Claude & GPT 5h). Click it to inspect all windows or refresh.\n- **CLI support.** Inspect quotas or toggle hidden providers from the terminal\n  with `bb usage-hud status`, `bb usage-hud hide <id>`, and\n  `bb usage-hud show <id>`.\n\n## Requirements\n\n- BB 0.51 or newer.\n- A signed-in `agy` CLI on the primary host for Antigravity quotas. Other\n  providers are discovered automatically from any installed `provider-usage.v1`\n  plugin.\n",
+      "source": {
+        "git": {
+          "url": "https://github.com/Navipro70/bb-plugins.git",
+          "ref": "main",
+          "subdir": "usage-hud"
         }
       }
     }

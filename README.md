@@ -14,6 +14,7 @@ bb plugin install file-explorer@navipro-plugins
 bb plugin install image-convert@navipro-plugins
 bb plugin install mcp-sync@navipro-plugins
 bb plugin install background-tray@navipro-plugins
+bb plugin install usage-hud@navipro-plugins
 ```
 
 `bb marketplace refresh navipro-plugins` re-reads the catalog; it never
@@ -78,6 +79,14 @@ for every running subagent right above the composer, plus expandable background
 commands with full command line, caller, live output tail, quiet/stuck
 detection, and **Stop**. Also exposes `bb background-tray` and agent tools so
 agents can inspect and cleanly stop obsolete background commands.
+
+### [Usage HUD](./usage-hud)
+
+Local Antigravity 5-hour and weekly quotas (Gemini and Claude & GPT via
+`agy usage --json`, no Keychain access), a filterable sidebar usage card where
+you can hide providers you do not use (such as Codex), and a live 5-hour quota
+ring inside the thread and new-thread composer tailored to the active provider
+and model.
 
 ## Layout
 

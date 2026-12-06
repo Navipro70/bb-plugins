@@ -1,0 +1,22 @@
+.uh-pill {
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+@media (hover: hover) {
+  .uh-pill:hover {
+    background-color: var(--accent, hsl(var(--accent)));
+  }
+
+  .uh-icon-btn:hover {
+    background-color: var(--sidebar-accent, var(--accent));
+    color: var(--sidebar-foreground, var(--foreground));
+  }
+
+  .uh-row-hover:hover {
+    background-color: var(--accent, hsl(var(--accent)));
+  }
+}
+
+.uh-ring-progress {
+  transition: stroke-dashoffset 250ms ease, stroke 150ms ease;
+}
