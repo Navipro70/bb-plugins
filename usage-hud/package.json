@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-usage-hud",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Antigravity 5h/7d quotas, per-provider visibility controls in the sidebar usage card, and a live 5-hour limit pill in the thread composer.",
   "type": "module",
   "license": "MIT",

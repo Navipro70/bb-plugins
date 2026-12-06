@@ -197,5 +197,16 @@ describe("helpers", () => {
         cost: null,
       }),
     ).toBe("5h · Gemini");
+    expect(
+      formatCompactWindowLabel({
+        id: "3p-5h",
+        kind: "five-hour",
+        label: "Five-hour limit · Claude & GPT",
+        usedPercent: 0,
+        resetsAt: null,
+        model: "Claude & GPT",
+        cost: null,
+      }),
+    ).toBe("5h · Claude/GPT");
   });
 });

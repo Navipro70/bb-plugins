@@ -16,7 +16,3 @@
     background-color: var(--accent, hsl(var(--accent)));
   }
 }
-
-.uh-ring-progress {
-  transition: stroke-dashoffset 250ms ease, stroke 150ms ease;
-}

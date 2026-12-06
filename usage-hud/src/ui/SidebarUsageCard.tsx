@@ -7,16 +7,8 @@ import {
   experimental_usePluginId as usePluginId,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbContext,
-  useRealtime,
-  useRpc,
 } from "@get-bb/plugin-sdk/app";
-import type {
-  DashboardResponse,
-  MachineGroup,
-  ProviderEntry,
-  UsageWindow,
-  usageHudRpcContract,
-} from "../contract";
+import type { MachineGroup, ProviderEntry, UsageWindow } from "../contract";
 import { usePortalScopeProps } from "@/lib/portal-scope";
 import { cn } from "@/lib/utils";
 import {
@@ -28,9 +20,9 @@ import {
   getTone,
   textToneClass,
 } from "./format";
+import { useDashboardStore } from "./usage-client-store";
 
 const ALL_TAB = "__all__";
-const POLL_MS = 2 * 60_000;
 const TICK_MS = 30_000;
 
 function readStored(key: string): string | null {
@@ -72,11 +64,8 @@ function WindowBarRow({
   const reset = formatShortCountdown(w.resetsAt, nowMs);
 
   return (
-    <div className="grid grid-cols-[minmax(82px,1.35fr)_minmax(40px,1fr)_2rem_2.75rem] items-center gap-x-2 text-xs leading-tight">
-      <span
-        className="truncate text-muted-foreground"
-        title={w.label}
-      >
+    <div className="grid grid-cols-[minmax(88px,1.45fr)_minmax(42px,1fr)_2rem_2.75rem] items-center gap-x-2 text-xs leading-tight">
+      <span className="truncate text-muted-foreground" title={w.label}>
         {formatCompactWindowLabel(w)}
       </span>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -149,7 +138,7 @@ function AccountBlock({
       </div>
 
       {usage === null ? (
-        <p className="text-xs text-muted-foreground">Usage unavailable.</p>
+        <p className="text-xs text-muted-foreground">Updating…</p>
       ) : usage.status === "ok" ? (
         activeWindows.length > 0 ? (
           <div className="space-y-1.5">
@@ -179,17 +168,21 @@ function AccountBlock({
   );
 }
 
-export function SidebarUsageCard({ dismiss }: { dismiss: () => void }) {
+export function UsageHudCard({
+  dismiss,
+  surface = "sidebar",
+}: {
+  dismiss?: () => void;
+  surface?: "sidebar" | "popover";
+}) {
   const pluginId = usePluginId();
-  const rpc = useRpc<typeof usageHudRpcContract>();
   const portalProps = usePortalScopeProps();
   const { threadId } = useBbContext();
   const sidebarThreads = useSidebarThreads();
+  const { data, isRefreshing, refresh, updatePreferences } =
+    useDashboardStore();
 
   const machineStorageKey = `bb.${pluginId}.selected-machine.v1`;
-  const [data, setData] = useState<DashboardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [savingFilter, setSavingFilter] = useState(false);
   const [selectedMachineId, setSelectedMachineId] = useState<string | null>(() =>
     readStored(machineStorageKey),
@@ -206,39 +199,10 @@ export function SidebarUsageCard({ dismiss }: { dismiss: () => void }) {
     [sidebarThreads.threads, threadId],
   );
 
-  const load = useCallback(
-    (force: boolean) => {
-      if (force) setRefreshing(true);
-      rpc
-        .call("getDashboard", { force })
-        .then(
-          (res) => setData(res),
-          () => {},
-        )
-        .finally(() => {
-          setLoading(false);
-          setRefreshing(false);
-        });
-    },
-    [rpc],
-  );
-
-  useEffect(() => {
-    load(false);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        load(false);
-      }
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [load]);
-
   useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), TICK_MS);
     return () => window.clearInterval(tick);
   }, []);
-
-  useRealtime("usage-changed", () => load(false));
 
   const machines = data?.machines ?? [];
   const activeMachine: MachineGroup | null = useMemo(() => {
@@ -322,16 +286,14 @@ export function SidebarUsageCard({ dismiss }: { dismiss: () => void }) {
       } else {
         current.add(providerId);
       }
-      const next = Array.from(current);
       setSavingFilter(true);
       try {
-        await rpc.call("updatePreferences", { hiddenProviders: next });
-        load(false);
+        await updatePreferences({ hiddenProviders: Array.from(current) });
       } finally {
         setSavingFilter(false);
       }
     },
-    [data, rpc, load],
+    [data, updatePreferences],
   );
 
   const selectMachine = useCallback(
@@ -349,7 +311,14 @@ export function SidebarUsageCard({ dismiss }: { dismiss: () => void }) {
       : groupedByProvider.find((g) => g.providerId === effectiveTab) ?? null;
 
   return (
-    <div className="flex max-h-80 flex-col overflow-hidden rounded-lg border border-sidebar-border bg-sidebar text-sidebar-foreground">
+    <div
+      className={cn(
+        "flex max-h-80 flex-col overflow-hidden rounded-lg border text-sidebar-foreground",
+        surface === "popover"
+          ? "border-border bg-popover text-popover-foreground shadow-lg"
+          : "border-sidebar-border bg-sidebar",
+      )}
+    >
       {/* Header bar */}
       <div className="flex items-center gap-1 border-b border-sidebar-border px-2 py-1.5">
         <div
@@ -553,36 +522,36 @@ export function SidebarUsageCard({ dismiss }: { dismiss: () => void }) {
         <button
           type="button"
           aria-label="Reload usage"
-          title="Reload usage"
-          disabled={refreshing}
-          onClick={() => load(true)}
-          className="uh-icon-btn flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground disabled:opacity-50"
+          title={isRefreshing ? "Updating usage…" : "Reload usage"}
+          disabled={isRefreshing}
+          onClick={() => refresh()}
+          className="uh-icon-btn flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground disabled:opacity-70"
         >
           <Icon
             name="RotateCcw"
-            className={cn("size-3.5", refreshing && "animate-spin")}
+            className={cn("size-3.5", isRefreshing && "animate-spin")}
           />
         </button>
 
-        <button
-          type="button"
-          aria-label="Collapse Usage HUD"
-          title="Collapse"
-          onClick={dismiss}
-          className="uh-icon-btn flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground"
-        >
-          <Icon name="ChevronDown" className="size-4" />
-        </button>
+        {dismiss ? (
+          <button
+            type="button"
+            aria-label="Collapse Usage HUD"
+            title="Collapse"
+            onClick={dismiss}
+            className="uh-icon-btn flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground"
+          >
+            <Icon name="ChevronDown" className="size-4" />
+          </button>
+        ) : null}
       </div>
 
-      {/* Body */}
+      {/* Body — always keeps cached limits visible; only the refresh icon spins during updates */}
       <div className="min-h-0 overflow-y-auto p-2.5">
-        {loading && !data ? (
-          <div className="space-y-2 py-2">
-            <div className="h-3 w-3/4 animate-pulse rounded bg-muted" />
-            <div className="h-2 w-full animate-pulse rounded bg-muted" />
-            <div className="h-2 w-5/6 animate-pulse rounded bg-muted" />
-          </div>
+        {!data ? (
+          <p className="py-1 text-xs text-muted-foreground">
+            Loading usage…
+          </p>
         ) : visibleEntries.length === 0 ? (
           <div className="space-y-2 py-1 text-xs text-muted-foreground">
             <p>
@@ -597,8 +566,7 @@ export function SidebarUsageCard({ dismiss }: { dismiss: () => void }) {
                 onClick={async () => {
                   setSavingFilter(true);
                   try {
-                    await rpc.call("updatePreferences", { hiddenProviders: [] });
-                    load(false);
+                    await updatePreferences({ hiddenProviders: [] });
                   } finally {
                     setSavingFilter(false);
                   }
@@ -635,4 +603,8 @@ export function SidebarUsageCard({ dismiss }: { dismiss: () => void }) {
       </div>
     </div>
   );
+}
+
+export function SidebarUsageCard({ dismiss }: { dismiss: () => void }) {
+  return <UsageHudCard dismiss={dismiss} surface="sidebar" />;
 }

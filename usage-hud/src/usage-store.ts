@@ -8,6 +8,7 @@ import {
 import {
   usageFetchMethod,
   usageListMethod,
+  usageMeasurementSchema,
   usageSourceRpcContract,
   type ComposerUsageResponse,
   type DashboardResponse,
@@ -24,6 +25,7 @@ import {
 const CACHE_TTL_MS = 2 * 60_000;
 const RPC_TIMEOUT_MS = 35_000;
 const LOCAL_ANTIGRAVITY_RESOURCE_ID = "antigravity:local";
+const CACHE_KV_KEY = "usage-cache.v1";
 
 const PLAN_LABELS: Record<string, string> = {
   free: "Free",
@@ -45,6 +47,8 @@ const KIND_LABELS: Record<UsageWindow["kind"], string> = {
   weekly: "Weekly limit",
   custom: "",
 };
+
+const persistedCacheSchema = z.record(z.string(), usageMeasurementSchema);
 
 const projectAccountWindowSchema = z.object({
   kind: z.enum(["five-hour", "daily", "weekly", "custom"]).optional(),
@@ -109,7 +113,8 @@ function normalizeMeasurement(measurement: UsageMeasurement): UsageMeasurement {
 
   const windows: UsageWindow[] = usage.windows.map((w) => {
     if (w.kind && w.kind !== "custom") {
-      const base = w.kind === "weekly" && w.model ? "Weekly" : KIND_LABELS[w.kind];
+      const base =
+        w.kind === "weekly" && w.model ? "Weekly" : KIND_LABELS[w.kind];
       const modelDisplay = w.model
         ? w.model.charAt(0).toUpperCase() + w.model.slice(1)
         : null;
@@ -131,9 +136,7 @@ function normalizeMeasurement(measurement: UsageMeasurement): UsageMeasurement {
   };
 }
 
-function parseIconTint(
-  raw: unknown,
-): { light: string; dark: string } | null {
+function parseIconTint(raw: unknown): { light: string; dark: string } | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.light === "string" && typeof r.dark === "string") {
@@ -180,6 +183,9 @@ export class UsageStore {
   private readonly cache = new Map<string, CachedMeasurement>();
   private readonly errors = new Map<string, string>();
   private readonly inFlight = new Map<string, InFlightFetch>();
+  private cacheHydrated = false;
+  private backgroundRefreshRunning = false;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     bb: BbPluginApi,
@@ -187,6 +193,13 @@ export class UsageStore {
   ) {
     this.bb = bb;
     this.getPreferences = getPreferences;
+  }
+
+  dispose(): void {
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
   }
 
   markAllStale(): void {
@@ -197,6 +210,40 @@ export class UsageStore {
 
   private resourceKey(pluginId: string, resourceId: string): string {
     return JSON.stringify([pluginId, resourceId]);
+  }
+
+  private async ensureCacheHydrated(): Promise<void> {
+    if (this.cacheHydrated) return;
+    this.cacheHydrated = true;
+    try {
+      const raw = await this.bb.storage.kv.get<unknown>(CACHE_KV_KEY);
+      if (!raw) return;
+      const parsed = persistedCacheSchema.safeParse(raw);
+      if (!parsed.success) return;
+      for (const [key, value] of Object.entries(parsed.data)) {
+        if (!this.cache.has(key)) {
+          // Mark hydrated entries stale (`loadedAt: 0`) so they display
+          // immediately while a background refresh fetches fresh numbers.
+          this.cache.set(key, { value: normalizeMeasurement(value), loadedAt: 0 });
+        }
+      }
+    } catch {
+      // ignore corrupted or unavailable cache
+    }
+  }
+
+  private schedulePersist(): void {
+    if (this.persistTimer !== null) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      const snapshot: Record<string, UsageMeasurement> = {};
+      for (const [key, entry] of this.cache.entries()) {
+        if (entry.value.usage.status !== "error") {
+          snapshot[key] = entry.value;
+        }
+      }
+      this.bb.storage.kv.set(CACHE_KV_KEY, snapshot).catch(() => {});
+    }, 500);
   }
 
   private async getPrimaryHost(): Promise<{
@@ -258,6 +305,7 @@ export class UsageStore {
     refresh: boolean,
     signal?: AbortSignal,
   ): Promise<UsageMeasurement> {
+    await this.ensureCacheHydrated();
     if (resourceId !== LOCAL_ANTIGRAVITY_RESOURCE_ID) {
       throw new Error(`Unknown usage resource: ${resourceId}`);
     }
@@ -281,6 +329,7 @@ export class UsageStore {
         } else {
           this.cache.set(key, { value: normalized, loadedAt: Date.now() });
           this.errors.delete(key);
+          this.schedulePersist();
         }
         return normalized;
       })
@@ -325,6 +374,7 @@ export class UsageStore {
         }
         this.cache.set(key, { value: normalized, loadedAt: Date.now() });
         this.errors.delete(key);
+        this.schedulePersist();
         return normalized;
       })
       .finally(() => {
@@ -333,6 +383,50 @@ export class UsageStore {
 
     this.inFlight.set(key, { force: refresh, promise });
     return promise;
+  }
+
+  private async fetchItems(
+    items: Array<{ source: SourceInventory; resource: UsageResource }>,
+    force: boolean,
+  ): Promise<void> {
+    for (let i = 0; i < items.length; i += 3) {
+      await Promise.all(
+        items.slice(i, i + 3).map(async ({ source, resource }) => {
+          const key = this.resourceKey(source.pluginId, resource.id);
+          const cached = this.cache.get(key);
+          if (!force && cached && Date.now() - cached.loadedAt < CACHE_TTL_MS) {
+            return;
+          }
+          try {
+            if (source.pluginId === this.bb.pluginId) {
+              await this.getOwnResource(resource.id, force);
+            } else {
+              await this.fetchExternalResource(
+                source.pluginId,
+                resource.id,
+                force,
+              );
+            }
+          } catch {
+            this.errors.set(key, "Usage could not be refreshed.");
+          }
+        }),
+      );
+    }
+  }
+
+  private startBackgroundRefresh(
+    items: Array<{ source: SourceInventory; resource: UsageResource }>,
+  ): void {
+    if (items.length === 0 || this.backgroundRefreshRunning) return;
+    this.backgroundRefreshRunning = true;
+    this.fetchItems(items, false)
+      .catch(() => {})
+      .finally(() => {
+        this.backgroundRefreshRunning = false;
+        this.bb.rpc.experimental_invalidate(["dashboard"]);
+        this.bb.realtime.publish("usage-changed", {});
+      });
   }
 
   private buildProviderMetaMap(
@@ -368,6 +462,7 @@ export class UsageStore {
   }
 
   async getDashboard(force: boolean): Promise<DashboardResponse> {
+    await this.ensureCacheHydrated();
     const prefs = await this.getPreferences();
     const [hosts, discovered, rawProviders, config] = await Promise.all([
       this.bb.sdk.hosts
@@ -388,7 +483,6 @@ export class UsageStore {
       (s) => s.pluginId !== this.bb.pluginId,
     );
 
-    // Drop inventories for plugins that are no longer loaded.
     const activeIds = new Set([
       ...externalSources.map((s) => s.pluginId),
       this.bb.pluginId,
@@ -399,7 +493,6 @@ export class UsageStore {
       }
     }
 
-    // List external sources in small batches.
     for (let i = 0; i < externalSources.length; i += 3) {
       await Promise.all(
         externalSources.slice(i, i + 3).map(async (src) => {
@@ -430,8 +523,6 @@ export class UsageStore {
       );
     }
 
-    // Only include our built-in Antigravity resource for the primary host if
-    // no external plugin already publishes an Antigravity resource there.
     const ownList = await this.listOwnResources();
     const externalAntigravityHosts = new Set<string>();
     for (const inv of this.inventories.values()) {
@@ -454,7 +545,6 @@ export class UsageStore {
       error: null,
     });
 
-    // Prune stale cache keys for vanished resources.
     const validKeys = new Set<string>();
     for (const inv of this.inventories.values()) {
       for (const r of inv.resources) {
@@ -473,8 +563,7 @@ export class UsageStore {
     );
     const hiddenSet = new Set(prefs.hiddenProviders);
 
-    // Fetch resources for visible providers (and skip hidden ones unless needed).
-    const toFetch: Array<{ source: SourceInventory; resource: UsageResource }> =
+    const eligible: Array<{ source: SourceInventory; resource: UsageResource }> =
       [];
     for (const inv of this.inventories.values()) {
       for (const r of inv.resources) {
@@ -482,39 +571,38 @@ export class UsageStore {
           r.scope.kind === "shared" || connectedHostIds.has(r.scope.hostId);
         if (!isOnline) continue;
         if (hiddenSet.has(r.providerId) && !force) continue;
-        toFetch.push({ source: inv, resource: r });
+        eligible.push({ source: inv, resource: r });
       }
     }
 
-    for (let i = 0; i < toFetch.length; i += 3) {
-      await Promise.all(
-        toFetch.slice(i, i + 3).map(async ({ source, resource }) => {
-          const key = this.resourceKey(source.pluginId, resource.id);
-          const cached = this.cache.get(key);
-          if (!force && cached && Date.now() - cached.loadedAt < CACHE_TTL_MS) {
-            return;
-          }
-          try {
-            if (source.pluginId === this.bb.pluginId) {
-              await this.getOwnResource(resource.id, force);
-            } else {
-              await this.fetchExternalResource(
-                source.pluginId,
-                resource.id,
-                force,
-              );
-            }
-          } catch {
-            this.errors.set(key, "Usage could not be refreshed.");
-          }
-        }),
-      );
+    if (force) {
+      await this.fetchItems(eligible, true);
+    } else {
+      // Stale-while-revalidate: never block callers when we already have a
+      // cached value. Only await cold-start entries that have never been read.
+      const uncached: typeof eligible = [];
+      const stale: typeof eligible = [];
+      const now = Date.now();
+      for (const item of eligible) {
+        const key = this.resourceKey(item.source.pluginId, item.resource.id);
+        const cached = this.cache.get(key);
+        if (!cached) {
+          uncached.push(item);
+        } else if (now - cached.loadedAt >= CACHE_TTL_MS) {
+          stale.push(item);
+        }
+      }
+
+      if (uncached.length > 0 && stale.length === 0 && this.cache.size === 0) {
+        await this.fetchItems(uncached, false);
+      } else {
+        this.startBackgroundRefresh([...uncached, ...stale]);
+      }
     }
 
     const metaById = this.buildProviderMetaMap(rawProviders);
     const orderById = new Map(rawProviders.map((p, idx) => [p.id, idx]));
 
-    // Build machine + shared source groups.
     const machines: MachineGroup[] = hosts.map((h) => ({
       id: h.id,
       displayName: h.name,
@@ -561,14 +649,14 @@ export class UsageStore {
         const meta = metaById.get(resource.providerId);
         knownMap.set(resource.providerId, {
           id: resource.providerId,
-          displayName: meta?.displayName ?? resource.label ?? resource.providerId,
+          displayName:
+            meta?.displayName ?? resource.label ?? resource.providerId,
           logoUrl: meta?.logoUrl ?? null,
           icon: meta?.icon ?? null,
           iconTint: meta?.iconTint ?? null,
         });
       }
     }
-    // Preserve any hidden provider IDs in knownProviders even if their source vanished.
     for (const hiddenId of prefs.hiddenProviders) {
       if (!knownMap.has(hiddenId)) {
         const meta = metaById.get(hiddenId);
@@ -588,22 +676,26 @@ export class UsageStore {
       const machinePlacements = placements.filter(
         (p) => p.machineId === machine.id,
       );
-      const deduped = dedupeResources(machinePlacements, ({ source, resource }) => {
-        const key = this.resourceKey(source.pluginId, resource.id);
-        const cached = this.cache.get(key);
-        return {
-          providerId: resource.providerId,
-          accountKey: cached ? cached.value.accountKey : resource.accountKey,
-          scope: resource.scope,
-        };
-      });
+      const deduped = dedupeResources(
+        machinePlacements,
+        ({ source, resource }) => {
+          const key = this.resourceKey(source.pluginId, resource.id);
+          const cached = this.cache.get(key);
+          return {
+            providerId: resource.providerId,
+            accountKey: cached ? cached.value.accountKey : resource.accountKey,
+            scope: resource.scope,
+          };
+        },
+      );
 
       for (const { source, resource } of deduped) {
         const key = this.resourceKey(source.pluginId, resource.id);
         const cached = this.cache.get(key);
         const err = this.errors.get(key) ?? source.error;
         const meta = metaById.get(resource.providerId);
-        const displayName = meta?.displayName ?? resource.label ?? resource.providerId;
+        const displayName =
+          meta?.displayName ?? resource.label ?? resource.providerId;
         const usage: UsageState | null =
           cached?.value.usage ??
           (err !== null
@@ -630,7 +722,8 @@ export class UsageStore {
           signInHint:
             resource.scope.kind === "shared"
               ? "Sign in to this account in the source plugin’s settings, then reload usage."
-              : meta?.signInHint ?? `Sign in to ${displayName}, then reload usage.`,
+              : meta?.signInHint ??
+                `Sign in to ${displayName}, then reload usage.`,
           expiredHint:
             resource.scope.kind === "shared"
               ? "This account’s session expired. Sign in again in the source plugin’s settings, then reload usage."
@@ -661,6 +754,7 @@ export class UsageStore {
       machines,
       knownProviders,
       preferences: prefs,
+      isRefreshing: this.backgroundRefreshRunning || this.inFlight.size > 0,
       updatedAt: Date.now(),
     };
   }
@@ -675,7 +769,10 @@ export class UsageStore {
     windows: UsageWindow[];
     observedAt: number | null;
   } | null> {
-    if (!projectId || (providerId !== "claude-code" && providerId !== "codex")) {
+    if (
+      !projectId ||
+      (providerId !== "claude-code" && providerId !== "codex")
+    ) {
       return null;
     }
     try {
@@ -686,7 +783,12 @@ export class UsageStore {
         outputSchema: projectAccountViewSchema,
         signal: AbortSignal.timeout(10_000),
       });
-      if (!view || view.source !== "own" || view.status !== "ok" || view.windows.length === 0) {
+      if (
+        !view ||
+        view.source !== "own" ||
+        view.status !== "ok" ||
+        view.windows.length === 0
+      ) {
         return null;
       }
       const windows: UsageWindow[] = view.windows.map((w) => ({
@@ -752,7 +854,6 @@ export class UsageStore {
       };
     }
 
-    // If a project-specific Claude/Codex login serves this project, show its limits.
     const projectOverride = await this.tryProjectAccountOverride(
       args.projectId,
       args.providerId,
@@ -784,7 +885,6 @@ export class UsageStore {
       };
     }
 
-    // Find the best matching machine (requested host first, then primary host, then any).
     const hostMachines = dashboard.machines.filter((m) => m.kind === "host");
     const orderedMachines: MachineGroup[] = [];
     if (args.hostId) {
