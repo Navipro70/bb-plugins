@@ -1,11 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   experimental_Icon as Icon,
   experimental_ProviderIcon as ProviderIcon,
-  useRealtime,
-  useRpc,
 } from "@get-bb/plugin-sdk/app";
-import type { DashboardResponse, usageHudRpcContract } from "../contract";
 import { cn } from "@/lib/utils";
 import {
   barToneClass,
@@ -15,6 +12,7 @@ import {
   getTone,
   textToneClass,
 } from "./format";
+import { useDashboardStore } from "./usage-client-store";
 
 function ToggleSwitch({
   checked,
@@ -52,30 +50,9 @@ function ToggleSwitch({
 }
 
 export function SettingsPanel() {
-  const rpc = useRpc<typeof usageHudRpcContract>();
-  const [data, setData] = useState<DashboardResponse | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const { data, isRefreshing, refresh, updatePreferences } =
+    useDashboardStore();
   const [saving, setSaving] = useState(false);
-
-  const load = useCallback(
-    (force: boolean) => {
-      if (force) setRefreshing(true);
-      rpc
-        .call("getDashboard", { force })
-        .then(
-          (res) => setData(res),
-          () => {},
-        )
-        .finally(() => setRefreshing(false));
-    },
-    [rpc],
-  );
-
-  useEffect(() => {
-    load(false);
-  }, [load]);
-
-  useRealtime("usage-changed", () => load(false));
 
   const hiddenSet = useMemo(
     () => new Set(data?.preferences.hiddenProviders ?? []),
@@ -90,23 +67,17 @@ export function SettingsPanel() {
       else next.add(providerId);
       setSaving(true);
       try {
-        await rpc.call("updatePreferences", {
-          hiddenProviders: Array.from(next),
-        });
-        load(false);
+        await updatePreferences({ hiddenProviders: Array.from(next) });
       } finally {
         setSaving(false);
       }
     },
-    [data, rpc, load],
+    [data, updatePreferences],
   );
 
   if (!data) {
     return (
-      <div className="space-y-2 py-2">
-        <div className="h-4 w-48 animate-pulse rounded bg-muted" />
-        <div className="h-16 w-full animate-pulse rounded-lg bg-muted" />
-      </div>
+      <p className="py-2 text-xs text-muted-foreground">Loading usage…</p>
     );
   }
 
@@ -126,13 +97,13 @@ export function SettingsPanel() {
           </div>
           <button
             type="button"
-            disabled={refreshing}
-            onClick={() => load(true)}
-            className="uh-icon-btn inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium text-foreground disabled:opacity-50"
+            disabled={isRefreshing}
+            onClick={() => refresh()}
+            className="uh-icon-btn inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium text-foreground disabled:opacity-60"
           >
             <Icon
               name="RotateCcw"
-              className={cn("size-3.5", refreshing && "animate-spin")}
+              className={cn("size-3.5", isRefreshing && "animate-spin")}
             />
             Refresh
           </button>

@@ -166,6 +166,7 @@ export const dashboardResponseSchema = z.object({
   machines: z.array(machineGroupSchema),
   knownProviders: z.array(knownProviderSchema),
   preferences: preferencesSchema,
+  isRefreshing: z.boolean(),
   updatedAt: z.number(),
 });
 

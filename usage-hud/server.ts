@@ -91,6 +91,7 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
   };
 
   const store = new UsageStore(bb, getPreferences);
+  bb.onDispose(() => store.dispose());
 
   // Publish Antigravity quotas through BB's standard provider-usage.v1 contract.
   bb.rpc.register(

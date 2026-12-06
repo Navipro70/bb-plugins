@@ -106,7 +106,8 @@ export function formatCompactWindowLabel(w: UsageWindow): string {
           : null;
   if (prefix) {
     if (w.model) {
-      const m = w.model.charAt(0).toUpperCase() + w.model.slice(1);
+      const compactModel = w.model.replace(/\s*&\s*/g, "/");
+      const m = compactModel.charAt(0).toUpperCase() + compactModel.slice(1);
       return `${prefix} · ${m}`;
     }
     return prefix;
