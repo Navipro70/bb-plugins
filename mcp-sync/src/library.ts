@@ -2,7 +2,7 @@
 // in the plugin's data directory (mode 0600: definitions carry credentials).
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { clean, record, type Harness, type McpDef } from "./defs";
+import { clean, mirrorOf, record, type Harness, type McpDef } from "./defs";
 import type { ConfigRead } from "./config";
 
 export interface LibraryEntry {
@@ -77,29 +77,35 @@ export class Library {
   capture(reads: ConfigRead[]): Promise<LibraryFile> {
     return this.update((file) => {
       const now = new Date().toISOString();
-      for (const read of reads) {
-        if (read.status !== "loaded") continue;
-        for (const entry of read.entries) {
-          if (!entry.def) continue;
-          const current = file.entries[entry.name];
-          if (!current)
-            file.entries[entry.name] = {
-              name: entry.name,
-              def: entry.def,
-              origin: read.harness,
-              updatedAt: now,
-            };
-          else if (
-            current.origin === read.harness &&
-            JSON.stringify(current.def) !== JSON.stringify(entry.def)
-          )
-            file.entries[entry.name] = {
-              ...current,
-              def: entry.def,
-              updatedAt: now,
-            };
-        }
-      }
+      const loaded = reads.filter((read) => read.status === "loaded");
+      // A Codex wrapper that only mirrors Claude Code's entry is not a
+      // definition of its own: real definitions win, wrappers fill gaps.
+      for (const mirrors of [false, true])
+        for (const read of loaded)
+          for (const entry of read.entries) {
+            if (!entry.def) continue;
+            if ((mirrorOf(entry.def) === entry.name) !== mirrors) continue;
+            const current = file.entries[entry.name];
+            const currentIsMirror =
+              !!current && mirrorOf(current.def) === entry.name;
+            if (!current || (currentIsMirror && !mirrors))
+              file.entries[entry.name] = {
+                name: entry.name,
+                def: entry.def,
+                origin: read.harness,
+                updatedAt: now,
+              };
+            else if (
+              !(mirrors && !currentIsMirror) &&
+              current.origin === read.harness &&
+              JSON.stringify(current.def) !== JSON.stringify(entry.def)
+            )
+              file.entries[entry.name] = {
+                ...current,
+                def: entry.def,
+                updatedAt: now,
+              };
+          }
       return file;
     });
   }

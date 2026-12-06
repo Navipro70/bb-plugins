@@ -170,6 +170,7 @@ describe("view model", () => {
     envKeys: [],
     headerKeys: [],
     fingerprint: fp,
+    mirrorOf: null,
   });
   const snapshot: Snapshot = {
     providers: [

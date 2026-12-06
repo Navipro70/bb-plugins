@@ -54,6 +54,31 @@ export function configPath(
   }
 }
 
+/** Claude Code's user settings, where `deniedMcpServers` switches servers off. */
+export function claudeSettingsPath(
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+): string {
+  return join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json");
+}
+
+/** Names Claude Code is told not to load (`deniedMcpServers` by name). */
+export function deniedNames(settings: unknown): Set<string> {
+  const list = record(settings)?.deniedMcpServers;
+  const names = new Set<string>();
+  if (Array.isArray(list))
+    for (const item of list) {
+      const name = record(item)?.serverName;
+      if (typeof name === "string") names.add(name);
+    }
+  return names;
+}
+
+async function readJsonFile(path: string): Promise<{ content: string; value: unknown }> {
+  const content = (await readBounded(path)) ?? "";
+  return { content, value: content.trim() ? parseJsonFile(content) : {} };
+}
+
 export interface ConfigEntry {
   name: string;
   def: McpDef | null;
@@ -125,13 +150,19 @@ export async function readConfig(
       return { harness, path, status: "missing", issue: null, entries: [] };
     const parsed =
       harness === "codex" ? parseToml(content) : parseJsonFile(content);
-    return {
-      harness,
-      path,
-      status: "loaded",
-      issue: null,
-      entries: entriesOf(harness, parsed),
-    };
+    let entries = entriesOf(harness, parsed);
+    if (harness === "claude" || harness === "gemini") {
+      const off =
+        harness === "claude"
+          ? await readJsonFile(claudeSettingsPath(env))
+              .then((s) => deniedNames(s.value))
+              .catch(() => new Set<string>())
+          : excludedNames(parsed);
+      entries = entries.map((e) =>
+        off.has(e.name) ? { ...e, disabled: true } : e,
+      );
+    }
+    return { harness, path, status: "loaded", issue: null, entries };
   } catch (error) {
     return {
       harness,
@@ -242,7 +273,146 @@ export function setJsonServer(
   return next;
 }
 
+// ---------------------------------------------------------------- enable/disable
+
+/** Gemini CLI's `mcp.excluded` list. */
+export function excludedNames(settings: unknown): Set<string> {
+  const list = record(record(settings)?.mcp)?.excluded;
+  return new Set(
+    Array.isArray(list) ? list.filter((v): v is string => typeof v === "string") : [],
+  );
+}
+
+function setJsonPath(content: string, path: string[], value: unknown): string {
+  const base = content.trim() ? content : "{}\n";
+  const next = applyEdits(
+    base,
+    modify(base, path, value, {
+      formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" },
+    }),
+  );
+  parseJsonFile(next);
+  return next;
+}
+
+/** Adds or removes `{ "serverName": name }` in Claude's `deniedMcpServers`. */
+export function setClaudeDenied(
+  content: string,
+  name: string,
+  denied: boolean,
+): string {
+  const value = content.trim() ? parseJsonFile(content) : {};
+  const list = record(value)?.deniedMcpServers;
+  const current = Array.isArray(list) ? list : [];
+  const others = current.filter((item) => record(item)?.serverName !== name);
+  const next = denied ? [...others, { serverName: name }] : others;
+  if (!denied && next.length === current.length) return content;
+  // Leave no empty list behind when the last entry goes.
+  return setJsonPath(content, ["deniedMcpServers"], next.length ? next : undefined);
+}
+
+/**
+ * Sets `enabled` in one `[mcp_servers.<name>]` table, editing only that
+ * table's lines so comments and layout elsewhere stay as they are.
+ */
+export function setCodexEnabled(
+  content: string,
+  name: string,
+  enabled: boolean,
+): string {
+  const lines = content.split("\n");
+  const isHeader = (line: string) => /^\s*\[\[?[^\]]+\]\]?\s*(#.*)?$/.test(line);
+  const header = lines.findIndex((line) => {
+    if (!isHeader(line) || line.trim().startsWith("[[")) return false;
+    try {
+      const table = record(record(record(parseToml(line.replace(/#.*$/, "")))?.mcp_servers)?.[name]);
+      return !!table && Object.keys(table).length === 0;
+    } catch {
+      return false;
+    }
+  });
+  if (header < 0)
+    throw new Error(`Could not find ${name} in Codex's config.toml.`);
+  let end = header + 1;
+  while (end < lines.length && !isHeader(lines[end])) end++;
+  const at = lines.findIndex(
+    (line, i) => i > header && i < end && /^\s*enabled\s*=/.test(line),
+  );
+  if (enabled) {
+    if (at >= 0) lines.splice(at, 1);
+  } else if (at >= 0) lines[at] = "enabled = false";
+  else lines.splice(header + 1, 0, "enabled = false");
+  const next = lines.join("\n");
+  const table = record(record(record(parseToml(next))?.mcp_servers)?.[name]);
+  if (!table || (table.enabled === false) === enabled)
+    throw new Error(`Could not change ${name} in Codex's config.toml.`);
+  return next;
+}
+
+/** Cursor keeps on/off state in its own app storage, not in mcp.json. */
+export const CAN_TOGGLE: Record<Harness, boolean> = {
+  claude: true,
+  codex: true,
+  antigravity: true,
+  gemini: true,
+  cursor: false,
+};
+
+export async function setServerEnabled(
+  harness: Harness,
+  name: string,
+  enabled: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (!validName(name)) throw new Error("This server name cannot be used.");
+  const read = await readConfig(harness, env);
+  if (!read.entries.some((e) => e.name === name))
+    throw new Error(`${name} is not installed in ${HARNESS_LABELS[harness]}.`);
+  switch (harness) {
+    case "claude": {
+      const path = claudeSettingsPath(env);
+      const { content } = await readJsonFile(path);
+      const next = setClaudeDenied(content, name, !enabled);
+      if (next !== content) await atomicWrite(path, next);
+      return;
+    }
+    case "codex": {
+      const path = configPath(harness, env);
+      const content = (await readBounded(path)) ?? "";
+      await atomicWrite(path, setCodexEnabled(content, name, enabled));
+      return;
+    }
+    case "antigravity": {
+      const out = await run("agy", ["mcp", enabled ? "enable" : "disable", name]);
+      if (out.code !== 0) throw cliError(harness, out);
+      return;
+    }
+    case "gemini": {
+      const path = configPath(harness, env);
+      const { content, value } = await readJsonFile(path);
+      const names = excludedNames(value);
+      if (enabled) names.delete(name);
+      else names.add(name);
+      await atomicWrite(path, setJsonPath(content, ["mcp", "excluded"], [...names]));
+      return;
+    }
+    case "cursor":
+      throw new Error("Cursor turns servers on and off in its own settings.");
+  }
+}
+
 // ---------------------------------------------------------------- install/remove
+
+async function clearClaudeDenied(name: string, env: NodeJS.ProcessEnv) {
+  const path = claudeSettingsPath(env);
+  try {
+    const { content } = await readJsonFile(path);
+    const next = setClaudeDenied(content, name, false);
+    if (next !== content) await atomicWrite(path, next);
+  } catch {
+    /* Leave an unreadable settings file alone. */
+  }
+}
 
 export async function installServer(
   harness: Harness,
@@ -269,6 +439,7 @@ export async function installServer(
         { input: JSON.stringify(toClaude(def)) },
       );
       if (out.code !== 0) throw cliError(harness, out);
+      await clearClaudeDenied(name, env);
       return;
     }
     case "codex": {
@@ -336,6 +507,7 @@ export async function removeServer(
     case "claude": {
       const out = await run("claude", ["mcp", "remove", "-s", "user", name]);
       if (out.code !== 0) throw cliError(harness, out);
+      await clearClaudeDenied(name, env);
       return;
     }
     case "codex": {

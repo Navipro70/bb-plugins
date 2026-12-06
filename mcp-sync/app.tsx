@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import {
   definePluginApp,
   experimental_ProviderIcon as ProviderIcon,
+  useBbNavigate,
   useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
@@ -261,8 +262,63 @@ interface Ctx {
   rpc: Rpc;
   busy: Set<string>;
   run: ReturnType<typeof useActions>["run"];
+  note: ReturnType<typeof useActions>["note"];
   logins: ReturnType<typeof useLogins>;
   providers: ActiveProvider[];
+}
+
+/** Cursor keeps on/off state in its own app, so it has no toggle here. */
+const canToggle = (h: Harness) => h !== "cursor";
+
+/** Turns one provider's copy of a server off or back on. */
+function ToggleButton({
+  ctx,
+  harness,
+  name,
+  disabled,
+  label,
+}: {
+  ctx: Ctx;
+  harness: Harness;
+  name: string;
+  disabled: boolean;
+  label?: boolean;
+}) {
+  if (!canToggle(harness)) return null;
+  const key = `${harness}:${name}`;
+  const busy = ctx.busy.has(key);
+  const text = disabled ? "Enable" : "Disable";
+  return (
+    <span title={`${text} in this provider`}>
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        aria-label={`${text} ${name}`}
+        className="text-muted-foreground"
+        onClick={(e) => {
+          e.stopPropagation();
+          void ctx.run(key, () =>
+            ctx.rpc.call("setEnabled", { harness, name, enabled: disabled }),
+          );
+        }}
+      >
+        <Icon
+          name={busy ? "mcp-sync-loader" : "mcp-sync-power"}
+          className={cn("size-3.5", busy && "animate-spin")}
+        />
+        {label ? text : null}
+      </Button>
+    </span>
+  );
+}
+
+/** Signs in to a server in every provider that needs it, one after another. */
+async function signInEverywhere(ctx: Ctx, row: Row) {
+  const targets = ctx.providers.filter(
+    (p) => row.cells[p.harness]?.state === "auth",
+  );
+  for (const p of targets) await ctx.logins.start(p.harness, row.name);
 }
 
 function SignInButton({
@@ -370,7 +426,7 @@ function MatrixCell({ ctx, row, cell }: { ctx: Ctx; row: Row; cell: Cell }) {
         {STATE_STYLE[cell.state].label}
       </span>
       {cell.differs ? (
-        <span title="Configured differently from the library version">
+        <span title={OWN_SETUP_HINT}>
           <Icon name="mcp-sync-compare" className="size-3.5 text-amber-500" />
         </span>
       ) : null}
@@ -378,55 +434,21 @@ function MatrixCell({ ctx, row, cell }: { ctx: Ctx; row: Row; cell: Cell }) {
   );
 }
 
-const ORIGIN_LABEL: Record<Harness, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  antigravity: "Antigravity",
-  gemini: "Gemini CLI",
-  cursor: "Cursor",
-};
+const OWN_SETUP_HINT =
+  "This provider starts the server with a different command or settings than the shared setup the other providers use.";
 
-/** Expanded details: the library definition and per-provider actions. */
+/** Expanded details: what each provider has, with its actions. */
 function RowDetails({ ctx, row }: { ctx: Ctx; row: Row }) {
   const lib = row.library;
   return (
-    <div className="space-y-3 border-t border-border bg-muted/30 px-4 py-3 text-xs">
-      {lib ? (
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-foreground">Library version</span>
-            <TransportChip transport={lib.summary.transport} />
-            <span className="text-muted-foreground">
-              from {ORIGIN_LABEL[lib.origin]}
-            </span>
-          </div>
-          <code className="block break-all rounded bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground">
-            {lib.summary.target}
-          </code>
-          {lib.summary.envKeys.length ? (
-            <div className="text-muted-foreground">
-              Env:{" "}
-              <span className="font-mono">
-                {lib.summary.envKeys.join(", ")}
-              </span>
-            </div>
-          ) : null}
-          {lib.summary.headerKeys.length ? (
-            <div className="text-muted-foreground">
-              Headers:{" "}
-              <span className="font-mono">
-                {lib.summary.headerKeys.join(", ")}
-              </span>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+    <div className="border-t border-border bg-muted/30 px-4 py-3 text-xs">
       <div className="divide-y divide-border rounded-md border border-border bg-background">
         {ctx.providers.map((p) => {
           const cell = row.cells[p.harness];
           if (!cell) return null;
           const key = `${p.harness}:${row.name}`;
           const busy = ctx.busy.has(key);
+          const installed = cell.state !== "missing";
           return (
             <div
               key={p.harness}
@@ -435,18 +457,21 @@ function RowDetails({ ctx, row }: { ctx: Ctx; row: Row }) {
               <PIcon provider={p} />
               <span className="w-28 shrink-0 font-medium">{p.displayName}</span>
               <span className="flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground">
-                {cell.state !== "missing" ? <Dot state={cell.state} /> : null}
+                {installed ? <Dot state={cell.state} /> : null}
                 <span className="truncate" title={cell.message}>
                   {cell.message}
                 </span>
                 {cell.differs ? (
-                  <span className="text-amber-600 dark:text-amber-400">
-                    · differs from library
+                  <span
+                    className="text-amber-600 dark:text-amber-400"
+                    title={OWN_SETUP_HINT}
+                  >
+                    · own setup
                   </span>
                 ) : null}
               </span>
               <span className="flex items-center gap-1">
-                {cell.state === "missing" && lib ? (
+                {!installed && lib ? (
                   <Button
                     variant="outline"
                     size="sm"
@@ -463,47 +488,60 @@ function RowDetails({ ctx, row }: { ctx: Ctx; row: Row }) {
                     Install
                   </Button>
                 ) : null}
-                {cell.differs ? (
-                  <>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() =>
-                        void ctx.run(key, () =>
-                          ctx.rpc.call("replace", {
-                            harness: p.harness,
-                            name: row.name,
-                          }),
-                        )
-                      }
-                    >
-                      Use library version
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() =>
-                        void ctx.run(
-                          key,
-                          () =>
-                            ctx.rpc.call("adopt", {
-                              harness: p.harness,
-                              name: row.name,
-                            }),
-                          `${p.displayName}'s ${row.name} is now the library version`,
-                        )
-                      }
-                    >
-                      Make this the library version
-                    </Button>
-                  </>
-                ) : null}
                 {cell.state === "auth" ? (
                   <SignInButton ctx={ctx} harness={p.harness} name={row.name} />
                 ) : null}
-                {cell.state !== "missing" ? (
+                {cell.differs ? (
+                  <>
+                    <span title="Replace this provider's copy with the shared setup">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void ctx.run(key, () =>
+                            ctx.rpc.call("replace", {
+                              harness: p.harness,
+                              name: row.name,
+                            }),
+                          )
+                        }
+                      >
+                        Use shared setup
+                      </Button>
+                    </span>
+                    <span title="Make this copy the setup new installs use">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void ctx.run(
+                            key,
+                            () =>
+                              ctx.rpc.call("adopt", {
+                                harness: p.harness,
+                                name: row.name,
+                              }),
+                            `New installs of ${row.name} now use ${p.displayName}'s setup`,
+                          )
+                        }
+                      >
+                        Share this setup
+                      </Button>
+                    </span>
+                  </>
+                ) : null}
+                {installed ? (
+                  <ToggleButton
+                    ctx={ctx}
+                    harness={p.harness}
+                    name={row.name}
+                    disabled={cell.state === "disabled"}
+                    label
+                  />
+                ) : null}
+                {installed ? (
                   <ConfirmButton
                     label={`Remove from ${p.displayName}`}
                     confirmLabel="Remove"
@@ -531,7 +569,7 @@ function RowDetails({ ctx, row }: { ctx: Ctx; row: Row }) {
 
 function AllView({ ctx, rows }: { ctx: Ctx; rows: Row[] }) {
   const [open, setOpen] = useState<string | null>(null);
-  const columns = `minmax(12rem,1fr) repeat(${ctx.providers.length}, minmax(7.5rem, 9rem)) 5.5rem`;
+  const columns = `minmax(12rem,1fr) repeat(${ctx.providers.length}, minmax(7.5rem, 9rem)) 8.5rem`;
   if (!rows.length) return <EmptyState>No MCP servers match.</EmptyState>;
   return (
     <div className="overflow-x-auto rounded-lg border border-border bg-card">
@@ -552,6 +590,19 @@ function AllView({ ctx, rows }: { ctx: Ctx; rows: Row[] }) {
         {rows.map((row) => {
           const expanded = open === row.name;
           const everywhereKey = `everywhere:${row.name}`;
+          const toggleable = ctx.providers.filter(
+            (p) =>
+              canToggle(p.harness) &&
+              row.cells[p.harness] &&
+              row.cells[p.harness]!.state !== "missing",
+          );
+          const allOff =
+            toggleable.length > 0 &&
+            toggleable.every((p) => row.cells[p.harness]!.state === "disabled");
+          const needAuth = ctx.providers.filter(
+            (p) => row.cells[p.harness]?.state === "auth",
+          ).length;
+          const signingKey = `signin:${row.name}`;
           return (
             <div
               key={row.name}
@@ -592,8 +643,65 @@ function AllView({ ctx, rows }: { ctx: Ctx; rows: Row[] }) {
                   );
                 })}
                 <span className="flex items-center justify-end gap-0.5">
+                  {needAuth > 1 ? (
+                    <span title={`Sign in everywhere (${needAuth} providers)`}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-amber-600 dark:text-amber-400"
+                        aria-label={`Sign in to ${row.name} in ${needAuth} providers`}
+                        disabled={ctx.busy.has(signingKey)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void ctx.run(signingKey, async () => {
+                            await signInEverywhere(ctx, row);
+                            return { done: [], failed: [] };
+                          });
+                        }}
+                      >
+                        <Icon
+                          name={
+                            ctx.busy.has(signingKey)
+                              ? "mcp-sync-loader"
+                              : "mcp-sync-log-in"
+                          }
+                          className={cn(
+                            "size-4",
+                            ctx.busy.has(signingKey) && "animate-spin",
+                          )}
+                        />
+                      </Button>
+                    </span>
+                  ) : null}
+                  {toggleable.length ? (
+                    <span
+                      title={allOff ? "Enable everywhere" : "Disable everywhere"}
+                    >
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className={cn(
+                          allOff ? "text-muted-foreground/60" : "text-muted-foreground",
+                        )}
+                        aria-label={`${allOff ? "Enable" : "Disable"} ${row.name} everywhere`}
+                        disabled={ctx.busy.has(everywhereKey)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void ctx.run(everywhereKey, () =>
+                            ctx.rpc.call("setEnabledEverywhere", {
+                              name: row.name,
+                              enabled: allOff,
+                            }),
+                          );
+                        }}
+                      >
+                        <Icon name="mcp-sync-power" className="size-4" />
+                      </Button>
+                    </span>
+                  ) : null}
                   {row.missing.length > 0 &&
                   row.missing.length < ctx.providers.length + 1 ? (
+                    <span title={`Install in ${row.missing.length} more provider${row.missing.length > 1 ? "s" : ""}`}>
                     <Button
                       variant="ghost"
                       size="sm"
@@ -619,6 +727,7 @@ function AllView({ ctx, rows }: { ctx: Ctx; rows: Row[] }) {
                         )}
                       />
                     </Button>
+                    </span>
                   ) : null}
                   <ConfirmButton
                     label="Remove from every provider and the library"
@@ -707,8 +816,11 @@ function ProviderRow({
             <span className="truncate font-medium">{row.name}</span>
             {summary ? <TransportChip transport={summary.transport} /> : null}
             {cell.differs ? (
-              <span className="text-xs text-amber-600 dark:text-amber-400">
-                differs from library
+              <span
+                className="text-xs text-amber-600 dark:text-amber-400"
+                title={OWN_SETUP_HINT}
+              >
+                own setup
               </span>
             ) : null}
             {cell.state === "missing" && row.disabledEverywhere ? (
@@ -717,11 +829,10 @@ function ProviderRow({
               </span>
             ) : null}
           </div>
-          <div className="truncate font-mono text-[11px] text-muted-foreground">
-            {summary?.target ?? ""}
-          </div>
         </div>
-        {cell.state !== "missing" && cell.state !== "connected" ? (
+        {cell.state !== "missing" &&
+        cell.state !== "connected" &&
+        cell.state !== "disabled" ? (
           <span
             className={cn(
               "hidden max-w-[16rem] truncate text-xs sm:inline",
@@ -777,6 +888,14 @@ function ProviderRow({
               <Dot state="checking" />
               Checking…
             </span>
+          ) : null}
+          {cell.state !== "missing" ? (
+            <ToggleButton
+              ctx={ctx}
+              harness={provider.harness}
+              name={row.name}
+              disabled={cell.state === "disabled"}
+            />
           ) : null}
         </span>
       </div>
@@ -892,8 +1011,13 @@ function ProviderView({
           <ProviderRow key={row.name} ctx={ctx} row={row} provider={provider} />
         ))}
       </Section>
+      <Section title="Disabled" count={groups.disabled.length} tone="disabled">
+        {groups.disabled.map((row) => (
+          <ProviderRow key={row.name} ctx={ctx} row={row} provider={provider} />
+        ))}
+      </Section>
       <Section
-        title="In the library, not installed"
+        title="Not installed here"
         count={groups.missing.length}
         tone="missing"
       >
@@ -932,12 +1056,166 @@ function ProviderView({
       ) : null}
       {!groups.working.length &&
       !attention.length &&
+      !groups.disabled.length &&
       !groups.missing.length &&
       !groups.checking.length ? (
         <div className="mt-5">
           <EmptyState>No MCP servers yet.</EmptyState>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ add
+
+const AGENT_PROMPT = (link: string) =>
+  `Install the MCP server described at ${link} into every agent provider I use in bb. ` +
+  "Follow the mcp-sync skill: read the install instructions on that page, run `bb mcp-sync add` with the snippet they give " +
+  "(ask me for any API key it needs and pass it with --config-stdin), then run `bb mcp-sync login <name>` if it needs a sign-in.";
+
+function AddPanel({
+  ctx,
+  onDone,
+  onClose,
+}: {
+  ctx: Ctx;
+  onDone: (name: string) => void;
+  onClose: () => void;
+}) {
+  const navigate = useBbNavigate();
+  const [text, setText] = useState("");
+  const [name, setName] = useState("");
+  const [link, setLink] = useState("");
+  const [targets, setTargets] = useState<Harness[]>(() =>
+    ctx.providers.map((p) => p.harness),
+  );
+  const busy = ctx.busy.has("add");
+  const isDocsLink = /^https?:\/\/\S+$/.test(text.trim()) &&
+    !/\/(mcp|sse)\/?$/.test(text.trim()) && !/\bmcp\./.test(text.trim());
+  const add = () =>
+    void ctx.run(
+      "add",
+      async () => {
+        const result = await ctx.rpc.call("add", {
+          text,
+          ...(name.trim() ? { name: name.trim() } : {}),
+          harnesses: targets,
+        });
+        if (result.names.length && !result.failed.length) {
+          setText("");
+          setName("");
+          onDone(result.names.length === 1 ? result.names[0] : "");
+        }
+        return result;
+      },
+      "Added. Status checks are running; sign in where it asks.",
+    );
+  const askAgent = (url: string) => {
+    navigate.toCompose({ initialPrompt: AGENT_PROMPT(url), focusPrompt: true });
+    onClose();
+  };
+  return (
+    <div className="mt-4 space-y-3 rounded-lg border border-border bg-card p-4">
+      <div className="flex items-center gap-2">
+        <h2 className="text-sm font-medium">Add an MCP server</h2>
+        <span className="flex-1" />
+        <button
+          className="text-muted-foreground"
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <Icon name="X" className="size-3.5" />
+        </button>
+      </div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={5}
+        spellCheck={false}
+        aria-label="Install snippet"
+        placeholder={
+          'Paste what the server\'s docs say to install, for example:\n{ "mcpServers": { "linear": { "url": "https://mcp.linear.app/mcp" } } }\nclaude mcp add --transport http sentry https://mcp.sentry.dev/mcp\nnpx -y @modelcontextprotocol/server-memory\nhttps://mcp.example.com/mcp'
+        }
+        className="block w-full resize-y rounded-md border border-border bg-background px-3 py-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      />
+      {isDocsLink ? (
+        <p className="text-xs text-muted-foreground">
+          This looks like a docs page rather than a server address.{" "}
+          <button
+            className="text-primary underline-offset-2 [@media(hover:hover)]:hover:underline"
+            onClick={() => askAgent(text.trim())}
+          >
+            Ask an agent to install it from this page
+          </button>
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="w-56">
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Name (optional)"
+            aria-label="Server name"
+          />
+        </div>
+        {ctx.providers.map((p) => (
+          <label
+            key={p.harness}
+            className="flex items-center gap-1.5 text-sm text-muted-foreground"
+          >
+            <input
+              type="checkbox"
+              checked={targets.includes(p.harness)}
+              onChange={(e) =>
+                setTargets((t) =>
+                  e.target.checked
+                    ? [...t, p.harness]
+                    : t.filter((h) => h !== p.harness),
+                )
+              }
+            />
+            <PIcon provider={p} />
+            {p.displayName}
+          </label>
+        ))}
+        <span className="flex-1" />
+        <Button
+          size="sm"
+          disabled={busy || !text.trim() || !targets.length}
+          onClick={add}
+        >
+          <Icon
+            name={busy ? "mcp-sync-loader" : "mcp-sync-copy-plus"}
+            className={cn("size-3.5", busy && "animate-spin")}
+          />
+          {targets.length === ctx.providers.length
+            ? "Add to all providers"
+            : `Add to ${targets.length}`}
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+        <span className="text-xs text-muted-foreground">
+          Only have a docs link?
+        </span>
+        <div className="min-w-[16rem] flex-1">
+          <Input
+            value={link}
+            onChange={(e) => setLink(e.target.value)}
+            placeholder="https://github.com/…/README"
+            aria-label="Docs link"
+          />
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!/^https?:\/\/\S+$/.test(link.trim())}
+          onClick={() => askAgent(link.trim())}
+        >
+          <Icon name="Bot" className="size-3.5" />
+          Ask an agent
+        </Button>
+      </div>
     </div>
   );
 }
@@ -962,9 +1240,11 @@ function McpSyncPage() {
     rpc,
     busy: actions.busy,
     run: actions.run,
+    note: actions.note,
     logins,
     providers,
   };
+  const [adding, setAdding] = useState(false);
   const checking = (snapshot?.checking.length ?? 0) > 0;
   const libraryCount = rows.filter((r) => r.library).length;
   return (
@@ -988,13 +1268,29 @@ function McpSyncPage() {
             <Icon name="mcp-sync-refresh" className="size-3.5" />
             Refresh
           </Button>
+          <Button size="sm" onClick={() => setAdding(!adding)}>
+            <Icon name="mcp-sync-plus" className="size-3.5" />
+            Add MCP
+          </Button>
         </div>
+
         <p className="mt-1 text-sm text-muted-foreground">
           One shared library for{" "}
           {providers.map((p) => p.displayName).join(", ") || "your providers"}.
           Credentials in env and headers travel with a server; OAuth sign-ins
           are per provider.
         </p>
+        {adding && providers.length ? (
+          <AddPanel
+            ctx={ctx}
+            onDone={(name) => {
+              setAdding(false);
+              setTab("all");
+              setQuery(name);
+            }}
+            onClose={() => setAdding(false)}
+          />
+        ) : null}
 
         <div
           className="mt-4 flex gap-1 overflow-x-auto border-b border-border"

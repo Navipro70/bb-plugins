@@ -6,8 +6,9 @@ import {
   installServer,
   readConfig,
   removeServer,
+  setServerEnabled,
 } from "./src/config";
-import { summarize, type Harness } from "./src/defs";
+import { clean, fingerprint, summarize, type Harness, type McpDef } from "./src/defs";
 import { Library } from "./src/library";
 import { checkHarnesses } from "./src/status";
 
@@ -119,6 +120,31 @@ export default experimental_defineHostEntry({
           delete file.entries[name];
         });
         return null;
+      }),
+    setEnabled: ({ harness, name, enabled }) =>
+      serial(async () => {
+        await setServerEnabled(harness, name, enabled);
+        return null;
+      }),
+    define: ({ name, def, origin, replace }, context) =>
+      serial(async () => {
+        const next = clean(def as McpDef);
+        return libraryFor(context.experimental_paths.dataDir).update((file) => {
+          const current = file.entries[name];
+          if (current && fingerprint(current.def) === fingerprint(next))
+            return { changed: false };
+          if (current && !replace)
+            throw new Error(
+              `${name} is already in the library with a different setup. Add it again with replace on, or pick another name.`,
+            );
+          file.entries[name] = {
+            name,
+            def: next,
+            origin,
+            updatedAt: new Date().toISOString(),
+          };
+          return { changed: true };
+        });
       }),
     login: async ({ harness, name }) => logins.start(harness, name),
     poll: async ({ taskId }) => logins.poll(taskId),
