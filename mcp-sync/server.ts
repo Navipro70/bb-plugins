@@ -1,5 +1,6 @@
 // MCP Sync — one shared MCP library across the agent providers enabled in bb.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import {
   CHANGED,
   hostContract,
@@ -11,6 +12,7 @@ import {
   type Snapshot,
 } from "./src/contract";
 import type { Harness } from "./src/defs";
+import { parseServerInput } from "./src/parse";
 import { harnessesDisabled } from "./src/ui/model";
 
 export type { rpcContract } from "./src/contract";
@@ -106,15 +108,15 @@ export default function plugin(bb: BbPluginApi) {
   }
 
   /** Re-checks connection status in the background; the page follows along. */
-  function recheck(only?: Harness[]) {
+  function recheck(only?: Harness[]): Promise<void> {
     const targets = (only ?? harnesses()).filter((h) =>
       harnesses().includes(h),
     );
-    if (!targets.length) return;
+    if (!targets.length) return Promise.resolve();
     const run = generation;
     for (const h of targets) checking.add(h);
     publish();
-    void (async () => {
+    return (async () => {
       try {
         const result = await host.call(
           "check",
@@ -140,6 +142,7 @@ export default function plugin(bb: BbPluginApi) {
     })();
   }
 
+  let lastCheck: Promise<void> = Promise.resolve();
   async function refresh(only?: Harness[]) {
     try {
       if (!only) {
@@ -148,7 +151,7 @@ export default function plugin(bb: BbPluginApi) {
       }
       await rescan();
       error = null;
-      recheck(only);
+      lastCheck = recheck(only);
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
     }
@@ -206,6 +209,77 @@ export default function plugin(bb: BbPluginApi) {
     scan?.reads
       .find((r) => r.harness === harness)
       ?.entries.some((e) => e.name === name) ?? false;
+
+  const entryOf = (harness: Harness, name: string) =>
+    scan?.reads
+      .find((r) => r.harness === harness)
+      ?.entries.find((e) => e.name === name);
+
+  const canToggle = (h: Harness) => h !== "cursor";
+
+  const setEnabled = async (harness: Harness, name: string, enabled: boolean) =>
+    host.call(
+      "setEnabled",
+      { harness, name, enabled },
+      { hostId: await hostId(), timeoutMs: 60_000 },
+    );
+
+  /** Reads a pasted snippet, adds it to the library and installs it. */
+  async function addServers(input: {
+    text: string;
+    name?: string;
+    harnesses?: Harness[];
+    replace?: boolean;
+  }): Promise<Outcome & { names: string[] }> {
+    await ensureStarted();
+    const servers = parseServerInput(input.text, input.name);
+    const enabled = harnesses();
+    const targets = input.harnesses?.length
+      ? input.harnesses.filter((h) => enabled.includes(h))
+      : enabled;
+    if (!targets.length)
+      throw new Error("None of the chosen providers is enabled in bb.");
+    const result: Outcome = { done: [], failed: [] };
+    const fail = (item: string, cause: unknown) =>
+      result.failed.push({
+        item,
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    for (const server of servers) {
+      try {
+        await host.call(
+          "define",
+          {
+            name: server.name!,
+            def: server.def,
+            origin: targets[0],
+            replace: !!input.replace,
+          },
+          { hostId: await hostId() },
+        );
+      } catch (cause) {
+        fail(server.name!, cause);
+        continue;
+      }
+      for (const h of targets) {
+        const item = `${server.name} → ${LABELS[h]}`;
+        try {
+          if (installed(h, server.name!)) {
+            if (!input.replace) {
+              result.done.push(`${item} (already installed)`);
+              continue;
+            }
+            await call("replace", h, server.name!);
+          } else await call("install", h, server.name!);
+          result.done.push(item);
+        } catch (cause) {
+          fail(item, cause);
+        }
+      }
+    }
+    await refresh(targets);
+    return { ...result, names: servers.map((s) => s.name!) };
+  }
 
   bb.rpc.register(rpcContract, {
     snapshot: async () => {
@@ -286,6 +360,28 @@ export default function plugin(bb: BbPluginApi) {
         present,
       );
     },
+    setEnabled: ({ harness, name, enabled }) =>
+      apply(
+        [{ item: LABELS[harness], run: () => setEnabled(harness, name, enabled) }],
+        [harness],
+      ),
+    setEnabledEverywhere: async ({ name, enabled }) => {
+      await ensureStarted();
+      const targets = harnesses().filter(
+        (h) =>
+          canToggle(h) &&
+          entryOf(h, name) &&
+          entryOf(h, name)!.disabled === enabled,
+      );
+      return apply(
+        targets.map((h) => ({
+          item: LABELS[h],
+          run: () => setEnabled(h, name, enabled),
+        })),
+        targets,
+      );
+    },
+    add: (input) => addServers(input),
     login: async (input) =>
       host.call("login", input, { hostId: await hostId() }),
     poll: async (input) => {
@@ -296,83 +392,296 @@ export default function plugin(bb: BbPluginApi) {
       host.call("cancel", input, { hostId: await hostId() }),
   });
 
-  bb.cli.register({
-    name: "mcp-sync",
-    summary: "List the shared MCP library and where each server is installed",
-    commands: [
-      {
-        name: "list",
-        summary: "Show every MCP server and its status per enabled provider",
-        usage: "bb mcp-sync list [--json]",
-      },
-      {
-        name: "install",
-        summary: "Install a library server into a provider, or everywhere",
-        usage:
-          "bb mcp-sync install <name> [--harness <claude|codex|antigravity|gemini|cursor>]",
-      },
-    ],
-    async run(argv) {
-      const [command, ...rest] = argv;
-      const json = rest.includes("--json");
-      await ensureStarted();
-      if (command === "list" || command === undefined) {
-        if (json) return { exitCode: 0, stdout: JSON.stringify(snapshot()) };
-        const hs = harnesses();
-        const lines = (scan?.library ?? []).map((entry) => {
-          const cells = hs.map((h) => {
-            if (!installed(h, entry.name)) return `${LABELS[h]}: —`;
-            const s = checks[h]?.statuses[entry.name];
-            return `${LABELS[h]}: ${s ? s.state : checking.has(h) ? "checking" : "installed"}`;
-          });
-          return `${entry.name} (${entry.summary.transport})  ${cells.join(" | ")}`;
-        });
-        return {
-          exitCode: 0,
-          stdout: lines.length ? lines.join("\n") : "The MCP library is empty.",
-        };
-      }
-      if (command === "install") {
-        const name = rest.find((arg) => !arg.startsWith("--"));
-        const flag = rest.indexOf("--harness");
-        const harness = flag >= 0 ? (rest[flag + 1] as Harness) : null;
-        if (!name)
-          return {
-            exitCode: 2,
-            stdout: "",
-            stderr: "Usage: bb mcp-sync install <name> [--harness <id>]",
-          };
-        if (harness && !harnesses().includes(harness))
-          return {
-            exitCode: 2,
-            stdout: "",
-            stderr: `Enabled harnesses: ${harnesses().join(", ")}`,
-          };
-        const targets = harness
-          ? [harness]
-          : harnesses().filter((h) => !installed(h, name));
-        const result = await apply(
-          targets.map((h) => ({
-            item: LABELS[h],
-            run: () => call("install", h, name),
-          })),
-          targets,
-        );
-        return {
-          exitCode: result.failed.length ? 1 : 0,
-          stdout:
-            [
-              ...result.done.map((d) => `Installed in ${d}`),
-              ...result.failed.map((f) => `${f.item}: ${f.error}`),
-            ].join("\n") || "Already installed everywhere.",
-        };
-      }
-      return {
-        exitCode: 2,
-        stdout: "",
-        stderr:
-          "Usage: bb mcp-sync list [--json] | install <name> [--harness <id>]",
-      };
-    },
+  const HARNESS_IDS = ["claude", "codex", "antigravity", "gemini", "cursor"] as const;
+  const harnessOption = {
+    type: "enum" as const,
+    values: HARNESS_IDS,
+    repeatable: true,
+    split: ",",
+    aliases: ["provider"],
+    description:
+      "Limit to these providers (claude, codex, antigravity, gemini, cursor). Default: every enabled provider.",
+  } as const;
+  const nameArg = {
+    name: "name",
+    description: "Server name as shown by `bb mcp-sync list`",
+    required: true,
+  } as const;
+  const pick = (only: readonly string[] | undefined) => {
+    const enabled = harnesses();
+    const wanted = (only ?? []) as Harness[];
+    const bad = wanted.filter((h) => !enabled.includes(h));
+    if (bad.length)
+      throw new PluginCliError(`Not enabled in bb: ${bad.join(", ")}`, {
+        code: "provider_not_enabled",
+        hint: `Enabled providers: ${enabled.join(", ")}`,
+      });
+    return wanted.length ? wanted : enabled;
+  };
+  const report = (result: Outcome, empty: string) => ({
+    exitCode: result.failed.length ? 1 : 0,
+    stdout:
+      [
+        ...result.done.map((d) => `✓ ${d}`),
+        ...result.failed.map((f) => `✗ ${f.item}: ${f.error}`),
+      ].join("\n") || empty,
   });
+  const stateOf = (h: Harness, name: string) => {
+    const entry = entryOf(h, name);
+    if (!entry) return "—";
+    if (entry.disabled) return "disabled";
+    return checks[h]?.statuses[name]?.state ?? (checking.has(h) ? "checking" : "installed");
+  };
+
+  /** Runs each provider's browser sign-in and waits for it to finish. */
+  async function signIn(name: string, targets: Harness[], signal?: AbortSignal) {
+    const lines: string[] = [];
+    let failed = false;
+    for (const h of targets) {
+      let state = await host.call(
+        "login",
+        { harness: h, name },
+        { hostId: await hostId() },
+      );
+      if (state.url) lines.push(`${LABELS[h]}: if no browser opened, visit ${state.url}`);
+      const deadline = Date.now() + 300_000;
+      while (state.state === "waiting" && state.taskId && Date.now() < deadline) {
+        if (signal?.aborted) {
+          await host.call("cancel", { taskId: state.taskId }, { hostId: await hostId() });
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+        state = await host.call("poll", { taskId: state.taskId }, { hostId: await hostId() });
+      }
+      if (state.state === "complete") lines.push(`✓ ${LABELS[h]}: signed in`);
+      else if (state.state === "manual") lines.push(`• ${LABELS[h]}: ${state.message}`);
+      else {
+        failed = true;
+        lines.push(`✗ ${LABELS[h]}: ${state.message}`);
+      }
+    }
+    await refresh(targets);
+    return { failed, lines };
+  }
+
+  bb.cli.register(
+    defineCli({
+      name: "mcp-sync",
+      summary:
+        "Install, sign in, disable or remove MCP servers in every agent provider enabled in bb at once",
+      commands: {
+        list: cliCommand({
+          summary: "Every MCP server and its state per enabled provider",
+          options: {
+            json: { type: "boolean", description: "Print the full snapshot as JSON" },
+          },
+          async run(input) {
+            await ensureStarted();
+            if (input.options.json)
+              return { exitCode: 0, stdout: JSON.stringify(snapshot()) };
+            const hs = harnesses();
+            const names = new Set([
+              ...(scan?.library ?? []).map((e) => e.name),
+              ...(scan?.reads ?? []).flatMap((r) => r.entries.map((e) => e.name)),
+            ]);
+            const lines = [...names].sort().map((name) => {
+              const cells = hs.map((h) => `${LABELS[h]}: ${stateOf(h, name)}`);
+              return `${name}  ${cells.join(" | ")}`;
+            });
+            return {
+              exitCode: 0,
+              stdout: lines.length ? lines.join("\n") : "No MCP servers yet.",
+            };
+          },
+        }),
+        add: cliCommand({
+          summary:
+            "Add a server from an install snippet and install it into every enabled provider",
+          positionals: [
+            {
+              name: "name",
+              description:
+                "Server name; optional when the snippet names the server",
+            },
+          ],
+          options: {
+            config: {
+              type: "string",
+              required: true,
+              stdin: true,
+              aliases: ["snippet", "json"],
+              description:
+                "What the server's docs say to install: a JSON block ({\"mcpServers\": …} or one server), a Codex [mcp_servers.x] table, a `claude mcp add …` / `codex mcp add …` line, a command such as `npx -y pkg`, or a server URL. Use --config-stdin when it holds API keys.",
+            },
+            harness: harnessOption,
+            replace: {
+              type: "boolean",
+              description:
+                "Overwrite a server of the same name that is set up differently",
+            },
+          },
+          async run(input, ctx) {
+            const result = await addServers({
+              text: input.options.config,
+              name: input.positionals.name ?? undefined,
+              harnesses: pick(input.options.harness),
+              replace: input.options.replace,
+            });
+            await Promise.race([
+              lastCheck,
+              new Promise((r) => setTimeout(r, 180_000)),
+              new Promise((r) => ctx.signal?.addEventListener("abort", r, { once: true })),
+            ]);
+            const status = result.names.map((name) => {
+              const cells = pick(input.options.harness).map(
+                (h) => `${LABELS[h]}: ${stateOf(h, name)}`,
+              );
+              return `${name}  ${cells.join(" | ")}`;
+            });
+            const needLogin = result.names.filter((name) =>
+              harnesses().some((h) => stateOf(h, name) === "auth"),
+            );
+            const out = report(result, "Nothing to add.");
+            return {
+              ...out,
+              stdout: [
+                out.stdout,
+                "",
+                ...status,
+                ...needLogin.map(
+                  (name) => `Needs sign-in: run \`bb mcp-sync login ${name}\``,
+                ),
+              ].join("\n"),
+            };
+          },
+        }),
+        install: cliCommand({
+          summary: "Install a known server into providers that lack it",
+          positionals: [nameArg],
+          options: { harness: harnessOption },
+          async run(input) {
+            await ensureStarted();
+            const name = input.positionals.name;
+            const targets = pick(input.options.harness).filter(
+              (h) => !installed(h, name),
+            );
+            return report(
+              await apply(
+                targets.map((h) => ({
+                  item: LABELS[h],
+                  run: () => call("install", h, name),
+                })),
+                targets,
+              ),
+              "Already installed everywhere.",
+            );
+          },
+        }),
+        login: cliCommand({
+          summary:
+            "Sign in to a remote server in each provider (opens the browser and waits up to 5 minutes)",
+          positionals: [nameArg],
+          options: { harness: harnessOption },
+          async run(input, ctx) {
+            await ensureStarted();
+            const name = input.positionals.name;
+            // Wait for a running status check so only real sign-ins start.
+            if (checking.size)
+              await Promise.race([
+                lastCheck,
+                new Promise((r) => setTimeout(r, 180_000)),
+              ]);
+            const explicit = !!input.options.harness?.length;
+            const targets = pick(input.options.harness).filter((h) => {
+              const entry = entryOf(h, name);
+              return (
+                entry &&
+                !entry.disabled &&
+                entry.summary?.transport !== "stdio" &&
+                (explicit || stateOf(h, name) === "auth")
+              );
+            });
+            if (!targets.length)
+              return {
+                exitCode: 0,
+                stdout: `${name} needs no sign-in in the chosen providers (it is missing, local, or already connected).`,
+              };
+            const { failed, lines } = await signIn(name, targets, ctx.signal);
+            return { exitCode: failed ? 1 : 0, stdout: lines.join("\n") };
+          },
+        }),
+        disable: cliCommand({
+          summary: "Turn a server off without removing it",
+          positionals: [nameArg],
+          options: { harness: harnessOption },
+          async run(input) {
+            await ensureStarted();
+            const name = input.positionals.name;
+            const targets = pick(input.options.harness).filter(
+              (h) => canToggle(h) && entryOf(h, name) && !entryOf(h, name)!.disabled,
+            );
+            return report(
+              await apply(
+                targets.map((h) => ({ item: LABELS[h], run: () => setEnabled(h, name, false) })),
+                targets,
+              ),
+              "Nothing to disable.",
+            );
+          },
+        }),
+        enable: cliCommand({
+          summary: "Turn a disabled server back on",
+          positionals: [nameArg],
+          options: { harness: harnessOption },
+          async run(input) {
+            await ensureStarted();
+            const name = input.positionals.name;
+            const targets = pick(input.options.harness).filter(
+              (h) => canToggle(h) && entryOf(h, name)?.disabled,
+            );
+            return report(
+              await apply(
+                targets.map((h) => ({ item: LABELS[h], run: () => setEnabled(h, name, true) })),
+                targets,
+              ),
+              "Nothing to enable.",
+            );
+          },
+        }),
+        remove: cliCommand({
+          summary:
+            "Remove a server from providers; without --harness also from the shared library",
+          positionals: [nameArg],
+          options: { harness: harnessOption },
+          async run(input) {
+            await ensureStarted();
+            const name = input.positionals.name;
+            const everywhere = !input.options.harness?.length;
+            const targets = pick(input.options.harness).filter((h) => installed(h, name));
+            return report(
+              await apply(
+                [
+                  ...targets.map((h) => ({
+                    item: LABELS[h],
+                    run: () => call("remove", h, name),
+                  })),
+                  ...(everywhere
+                    ? [
+                        {
+                          item: "shared library",
+                          run: async () =>
+                            host.call("forget", { name }, { hostId: await hostId() }),
+                        },
+                      ]
+                    : []),
+                ],
+                targets,
+              ),
+              "Nothing to remove.",
+            );
+          },
+        }),
+      },
+    }),
+  );
 }

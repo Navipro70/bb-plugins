@@ -2,6 +2,12 @@
 import type { ReactNode } from "react";
 
 const PATHS: Record<string, ReactNode> = {
+  power: (
+    <>
+      <path d="M12 2v10" />
+      <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+    </>
+  ),
   plug: (
     <>
       <path d="M12 22v-5" />

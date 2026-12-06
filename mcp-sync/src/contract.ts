@@ -16,6 +16,7 @@ const summarySchema = z.object({
   envKeys: z.array(z.string()),
   headerKeys: z.array(z.string()),
   fingerprint: z.string(),
+  mirrorOf: z.string().nullable(),
 });
 export type Summary = z.infer<typeof summarySchema>;
 
@@ -74,6 +75,24 @@ const loginSchema = z.object({
 export type Login = z.infer<typeof loginSchema>;
 
 const target = z.object({ harness: harnessSchema, name }).strict();
+const toggle = z
+  .object({ harness: harnessSchema, name, enabled: z.boolean() })
+  .strict();
+const strMap = z.record(z.string(), z.string());
+export const defSchema = z
+  .object({
+    transport: z.enum(["stdio", "http", "sse"]),
+    command: z.string().min(1).max(4096).optional(),
+    args: z.array(z.string().max(8192)).max(200).optional(),
+    env: strMap.optional(),
+    cwd: z.string().max(4096).optional(),
+    url: z.string().url().max(8192).optional(),
+    headers: strMap.optional(),
+  })
+  .strict()
+  .refine((d) => (d.transport === "stdio" ? !!d.command : !!d.url), {
+    message: "A stdio server needs a command; a remote one needs a URL.",
+  });
 const harnesses = z
   .object({ harnesses: z.array(harnessSchema).max(5) })
   .strict();
@@ -90,6 +109,19 @@ export const hostContract = defineRpcContract({
   replace: { input: target, output: z.null() },
   adopt: { input: target, output: z.null() },
   forget: { input: z.object({ name }).strict(), output: z.null() },
+  setEnabled: { input: toggle, output: z.null() },
+  /** Puts a definition into the library; `replace` overwrites one of that name. */
+  define: {
+    input: z
+      .object({
+        name,
+        def: defSchema,
+        origin: harnessSchema,
+        replace: z.boolean(),
+      })
+      .strict(),
+    output: z.object({ changed: z.boolean() }),
+  },
   login: { input: target, output: loginSchema },
   poll: { input: task, output: loginSchema },
   cancel: { input: task, output: loginSchema },
@@ -138,6 +170,23 @@ export const rpcContract = defineRpcContract({
     output: outcome,
   },
   removeEverywhere: { input: z.object({ name }).strict(), output: outcome },
+  setEnabled: { input: toggle, output: outcome },
+  setEnabledEverywhere: {
+    input: z.object({ name, enabled: z.boolean() }).strict(),
+    output: outcome,
+  },
+  /** Reads a pasted snippet and installs each server into `harnesses`. */
+  add: {
+    input: z
+      .object({
+        text: z.string().min(1).max(65536),
+        name: name.optional(),
+        harnesses: z.array(harnessSchema).max(5).optional(),
+        replace: z.boolean().optional(),
+      })
+      .strict(),
+    output: outcome.extend({ names: z.array(z.string()) }),
+  },
   login: { input: target, output: loginSchema },
   poll: { input: task, output: loginSchema },
   cancel: { input: task, output: loginSchema },

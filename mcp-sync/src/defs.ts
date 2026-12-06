@@ -312,12 +312,26 @@ export function describe(def: McpDef): string {
     .slice(0, 300);
 }
 
+/**
+ * Some Codex setups start a server through a small Python wrapper that reads
+ * Claude Code's own `mcpServers` entry at launch. Such a server is the same
+ * one Claude Code runs; returns the Claude server name it mirrors.
+ */
+export function mirrorOf(def: McpDef): string | null {
+  if (def.transport !== "stdio" || !/(^|\/)python3?$/.test(def.command ?? ""))
+    return null;
+  const code = (def.args ?? []).join(" ");
+  if (!code.includes(".claude.json")) return null;
+  return /\[['"]mcpServers['"]\]\[['"]([^'"]+)['"]\]/.exec(code)?.[1] ?? null;
+}
+
 export interface DefSummary {
   transport: Transport;
   target: string;
   envKeys: string[];
   headerKeys: string[];
   fingerprint: string;
+  mirrorOf: string | null;
 }
 
 export function summarize(def: McpDef): DefSummary {
@@ -327,6 +341,7 @@ export function summarize(def: McpDef): DefSummary {
     envKeys: Object.keys(def.env ?? {}).sort(),
     headerKeys: Object.keys(def.headers ?? {}).sort(),
     fingerprint: fingerprint(def),
+    mirrorOf: mirrorOf(def),
   };
 }
 

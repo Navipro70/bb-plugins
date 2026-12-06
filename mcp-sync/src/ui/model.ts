@@ -17,7 +17,7 @@ export interface Cell {
   state: CellState;
   message: string;
   summary: Summary | null;
-  /** Installed, but configured differently from the library definition. */
+  /** Installed, but started differently from the shared setup. */
   differs: boolean;
 }
 
@@ -88,10 +88,13 @@ export function buildRows(snapshot: Snapshot | null): Row[] {
         state,
         message,
         summary: entry.summary,
+        // A wrapper that launches Claude Code's own entry is the same server.
         differs:
           !!lib &&
           !!entry.summary &&
-          entry.summary.fingerprint !== lib.summary.fingerprint,
+          entry.summary.fingerprint !== lib.summary.fingerprint &&
+          entry.summary.mirrorOf !== name &&
+          lib.summary.mirrorOf !== name,
       };
     }
     rows.push({
@@ -120,6 +123,7 @@ export interface ProviderGroups {
   working: Row[];
   attention: Row[];
   checking: Row[];
+  disabled: Row[];
   missing: Row[];
 }
 
@@ -131,6 +135,7 @@ export function groupForProvider(
     working: [],
     attention: [],
     checking: [],
+    disabled: [],
     missing: [],
   };
   for (const row of rows) {
@@ -140,6 +145,7 @@ export function groupForProvider(
       if (row.library) groups.missing.push(row);
     } else if (cell.state === "connected") groups.working.push(row);
     else if (cell.state === "checking") groups.checking.push(row);
+    else if (cell.state === "disabled") groups.disabled.push(row);
     else groups.attention.push(row);
   }
   return groups;

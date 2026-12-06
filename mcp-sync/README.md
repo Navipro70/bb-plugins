@@ -11,28 +11,50 @@ once, across the providers you enabled in Settings → Providers.
 ## What you get
 
 - An **MCP Sync** page in the sidebar.
+- **Add MCP**: paste what a server's docs say to install (a JSON config
+  block, a Codex `[mcp_servers.x]` table, a `claude mcp add …` or
+  `codex mcp add …` line, a command such as `npx -y pkg`, or the server URL),
+  pick providers, and it is installed into all of them at once. With only a
+  docs link, **Ask an agent** opens a new thread that reads the page and
+  installs the server the same way.
 - **All MCPs**: one row per server and one column per provider, with its
   state there: Connected, Sign in, Failed, Disabled, or an **Install** button.
-  Row actions install the server into every provider that lacks it, or remove
-  it from every provider and the library. Open a row for the shared
-  definition (command or URL with secrets masked, env and header names) and
-  per-provider actions: remove, **Use library version** to overwrite a copy
-  that differs, or **Make this the library version**.
+  Row actions sign in everywhere it is needed, turn the server off or on in
+  every provider, install it where it is missing, or remove it from every
+  provider and the shared list. Open a row for per-provider actions: install,
+  sign in, disable or enable, remove. A copy marked **own setup** starts the
+  server differently from the shared setup: **Use shared setup** replaces it,
+  **Share this setup** makes it the one new installs use.
 - **A tab per provider**: Working, then Installed, not working (sign-in
-  needed, failed, disabled), then In the library, not installed, with
-  **Install all missing**. Servers switched off in every provider are left out
-  of that bulk install. The Claude Code tab also lists what its plugins,
-  claude.ai connectors and project scope bring; they are read-only here.
+  needed or failed), Disabled, and Not installed here, with **Install all
+  missing**. Servers switched off in every provider are left out of that bulk
+  install. The Claude Code tab also lists what its plugins, claude.ai
+  connectors and project scope bring; they are read-only here.
 - **Sign in** runs `claude mcp login` or `codex mcp login`, which opens the
   browser; **Sign in to N** goes through every server that needs it, one after
   the other. Antigravity has no sign-in command: sign in from its MCP panel.
+- **Disable** keeps a server installed but switched off: `deniedMcpServers`
+  in Claude Code's `settings.json`, `enabled = false` in Codex,
+  `agy mcp disable` in Antigravity, `mcp.excluded` in Gemini CLI. Cursor
+  keeps this in its own app, so it has no toggle here.
 - **Quiet threads**: bb's "MCP server … needs you to sign in again" rows
   are hidden from thread timelines, since the MCP Sync page already shows
   which servers need a sign-in. Turn this off with the **Hide sign-in
   warnings in threads** setting
   (`bb plugin config mcp-sync set hideSignInWarnings false`).
-- `bb mcp-sync list [--json]` and
-  `bb mcp-sync install <name> [--harness <id>]` for agents and scripts.
+- An agent skill and a `bb mcp-sync` command, so an agent asked to install an
+  MCP installs it into every provider:
+
+  | Command | Does |
+  | --- | --- |
+  | `bb mcp-sync list [--json]` | each server's state per provider |
+  | `bb mcp-sync add [name] --config '<snippet>'` | add from an install snippet (`--config-stdin` for keys) |
+  | `bb mcp-sync login <name>` | browser sign-in in each provider that needs it |
+  | `bb mcp-sync install <name>` | install a known server where it is missing |
+  | `bb mcp-sync disable <name>` / `enable <name>` | switch it off or on |
+  | `bb mcp-sync remove <name>` | remove it everywhere and from the shared list |
+
+  Every command takes `--harness claude,codex,…` to limit providers.
 
 ## Supported providers
 
@@ -58,8 +80,11 @@ server name:
   your provider order that has it. That provider becomes its origin, and the
   entry follows the origin's config while the origin has the server.
 - Removing a server from one provider keeps it in the library, so it shows as
-  not installed there. **Remove from all** removes it from every provider and
-  the library.
+  not installed there. **Remove all** removes it from every provider and the
+  library.
+- Some Codex setups launch a server through a Python wrapper that reads Claude
+  Code's own entry. Such a copy counts as the same server, and a real
+  definition always wins over it in the library.
 - Definitions are stored in Claude Code's shape: a variable passed through from
   the environment is `${NAME}`. Codex `env_vars`, `bearer_token_env_var` and
   `env_http_headers` map to and from that shape. For JSON configs that do not
@@ -82,8 +107,8 @@ as they finish. Identical servers are probed once per check.
 
 ## Privacy
 
-Only names, transports, masked command lines or URLs, and env and header
-names reach the page. Values stay on the host and are passed only to the
+Only names, transports and states reach the page; command lines, env and
+headers stay on the host. Values stay on the host and are passed only to the
 server and the provider CLIs. Parser errors are never shown, since their
 snippets can hold secrets.
 

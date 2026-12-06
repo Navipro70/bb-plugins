@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.3 (2026-12-06)
+
+- **Add MCP** on the page and `bb mcp-sync add`: paste a server's install
+  snippet (JSON, Codex TOML, `claude mcp add` / `codex mcp add`, a command or
+  a URL) and it is installed into every provider at once. A docs link can be
+  handed to an agent from the page.
+- Disable and enable a server per provider or everywhere (Claude Code
+  `deniedMcpServers`, Codex `enabled = false`, `agy mcp disable`, Gemini CLI
+  `mcp.excluded`), plus a Disabled section in each provider tab.
+- **Sign in everywhere** for a server that needs a sign-in in several
+  providers, and `bb mcp-sync login <name>`.
+- New CLI commands `login`, `disable`, `enable`, `remove`; the skill now tells
+  agents to install MCPs through MCP Sync.
+- Row details no longer show command lines and env names. "Differs from
+  library" is now **own setup**, with **Use shared setup** and **Share this
+  setup**.
+- A Codex wrapper that launches Claude Code's own entry no longer counts as a
+  different setup, and never replaces a real definition in the library.
+
 ## 0.1.2 (2026-12-05)
 
 - Hides bb's "MCP server … needs you to sign in again" rows in thread
