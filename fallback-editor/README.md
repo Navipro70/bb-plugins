@@ -5,6 +5,8 @@ falls through to BB's read-only preview — dotfiles like `.env`, `.env.local`,
 and `.zshrc`, extensionless files like `Dockerfile` and `Makefile`, and live
 host files outside the thread's workspace.
 
+<img src="../screenshots/fallback-editor/editor.png" width="520" alt="Fallback Editor editing a .env file in BB's right panel" />
+
 ## Install
 
 ```sh

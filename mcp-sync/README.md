@@ -3,6 +3,8 @@
 One shared MCP library for the agent providers enabled in bb: see where each
 server is installed and working, and install it anywhere in one click.
 
+<img src="../screenshots/mcp-sync/all-mcps.png" width="760" alt="MCP Sync showing servers across Claude Code, Codex, and Antigravity" />
+
 Each provider keeps its own MCP config, so the same server lives two or
 three times, configured a little differently each time, and a sign-in that
 works in one provider is missing in another. MCP Sync shows every server

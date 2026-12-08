@@ -3,6 +3,8 @@
 A Cursor / VS Code style file tree for the thread's workspace, in bb's side
 panel.
 
+<img src="../screenshots/file-explorer/tree.png" width="440" alt="File Explorer tree with Seti icons and git colors" />
+
 - **Files** in the side panel's Actions list (the `+` tab) opens the tree of
   the thread's workspace: folders first, natural name order, `.gitignore`d
   entries dimmed, and `.git` and `.DS_Store` hidden, as VS Code does. The

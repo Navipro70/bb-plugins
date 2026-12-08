@@ -63,7 +63,9 @@
         "url": "https://github.com/Navipro70"
       },
       "category": "thread-content",
-      "screenshots": [],
+      "screenshots": [
+        "./screenshots/serve-sim/panel.png"
+      ],
       "overview": "## What you get\n\nA **Simulator (serve-sim)** button in every thread header opens a side-panel tab with a\nlive, interactive iOS Simulator. Click to tap, drag to swipe, type to send\nkeys, and use serve-sim's own toolbar for home, screenshots, recording,\nrotation, the device grid, logs and Safari Web Inspector.\n\nPick a device (booted ones are listed first) and press **Start simulator**.\nThe plugin runs [serve-sim](https://github.com/EvanBacon/serve-sim) in the\nbackground and keeps it running while you switch threads; **Stop** in the\npanel toolbar ends it.\n\n## Annotate\n\nPress **Annotate** in serve-sim's toolbar under the device or **⌥⌘A**: the\nlive screen freezes in place and you click the element you mean. A blue box shows\nits type, text, and `testID`; **↑** selects its parent. Write a note, press\n**Enter**, and a pill such as `1 · Buy Pro` lands in the composer. Your agent\ngets the note, the element's `testID` (React Native / Expo), frame, and a\nscreenshot with the element outlined. Needs [idb](https://fbidb.io).\n\n## For agents\n\n`bb serve-sim start|stop|status|devices|logs` controls the preview from a\nshell, and the bundled skill shows agents how to drive the same device with\n`npx serve-sim tap|type|button|gesture` while you watch.\n\n## Requirements\n\nAn Apple Silicon Mac with Xcode, an iOS Simulator runtime and Node.js 20+.\nThe BB server must run on that Mac: the panel embeds serve-sim's preview at\n`http://localhost:<port>`, so it works in BB Desktop, not from a remote web\nclient. No account or external service is needed; the first start downloads\nserve-sim through npx.\n",
       "source": {
         "git": {
@@ -89,7 +91,9 @@
         "url": "https://github.com/Navipro70"
       },
       "category": "navigation",
-      "screenshots": [],
+      "screenshots": [
+        "./screenshots/project-rail/rail.png"
+      ],
       "overview": "Keep each project one click away in the sidebar's left rail.\n\n## What you get\n\n- An icon per project under Home in the rail: your own PNG, an emoji, or a\n  colored monogram.\n- Click a project to focus the thread list on it; click again to show all.\n- Cmd/Ctrl-click a project to start a new thread there; New thread in the\n  header files new threads in the focused project.\n- A dot on each icon when a thread in that project needs input, failed, is\n  unread, or is working.\n- Drag icons to reorder projects. Right-click an icon to move it, hide it\n  from the rail, or give the project a home page: a plugin panel that opens\n  when you click the icon.\n- Home shows threads grouped by project, or one list with each thread's\n  project icon.\n\n## How it works\n\nFocusing drives bb's built-in Thread list through its preferences: organize by\nproject and hide other projects into More. Showing all restores your previous\nlayout. Icons live in this plugin's storage; nothing leaves the machine.\n",
       "source": {
         "git": {
@@ -143,7 +147,9 @@
         "url": "https://github.com/Navipro70"
       },
       "category": "thread-content",
-      "screenshots": [],
+      "screenshots": [
+        "./screenshots/file-explorer/tree.png"
+      ],
       "overview": "Browse the thread's workspace as a Cursor / VS Code style file tree in the\nside panel.\n\n## What you get\n\n- **Files** in the side panel's Actions list opens the tree: folders first,\n  ignored entries dimmed, Seti file icons like Cursor and VS Code.\n- Also on the New thread screen, before the thread exists: it shows the\n  folder of the project and environment selected in the composer.\n- Git colors and letters for modified, added, untracked and conflicted files,\n  with a dot on folders that contain changes, kept up to date while you work.\n- Click a file to preview it next to the tree with bb's own preview; double-\n  click, or click in a narrow panel, to open it as a regular file tab.\n- Arrow keys and Enter move through the tree; expanded folders are\n  remembered per environment.\n\nReads workspaces on the bb server's own machine.\n",
       "source": {
         "git": {
@@ -171,7 +177,9 @@
         "url": "https://github.com/Navipro70"
       },
       "category": "thread-content",
-      "screenshots": [],
+      "screenshots": [
+        "./screenshots/thread-ports/panel.png"
+      ],
       "overview": "## What you get\n\nEvery dev server a BB thread started, named after that thread, with the\nactions you need one click away.\n\n- **Ports in the sidebar footer.** One card per thread that is serving\n  something: the thread title (click it, or **Thread →**, to jump there), its\n  project and branch, and a row per port such as `:5173 vite`. Each row has\n  **Open** (in the browser BB prefers), **Copy** (the localhost URL), and\n  **Stop**, which asks once more before it stops the server. A **LAN** chip\n  marks a port reachable from your network and copies its address, for\n  opening the server on a phone.\n- **Above the composer.** A thread that started servers shows them in the\n  row beside the pull request and changed files, `vite :5173 · python\n  http.server :8060`. Click it for the same rows.\n- **In the thread list.** A plug glyph marks threads that are serving.\n- **`bb thread-ports`** lists the same thing in a terminal, and\n  `bb thread-ports stop <port>` stops one, so agents can use it too.\n\nAgent tools such as MCP servers fold behind a toggle, and a server whose\nthread was deleted shows under **Deleted thread**.\n\n## How it works\n\nAgents start processes with `BB_THREAD_ID` in their environment, and every\nchild inherits it. A host worker on each machine lists listening TCP ports\nwith `lsof`, reads that variable from each process (`ps -E` on macOS,\n`/proc` on Linux), and also attributes a server started by hand inside a\nBB workspace by its working directory. Nothing else on the machine (AirPlay,\neditors, bb itself) is listed.\n\nStop re-checks that the same process (pid and start time) still holds the\nport, sends SIGTERM, and offers **Force kill** if it does not exit.\n\n## Requirements\n\n- macOS or Linux, with `lsof` and `ps`.\n- BB 0.50 or newer. The panel, the context-row segment and the row glyph use\n  experimental SDK slots that may change between BB releases.\n",
       "source": {
         "git": {
@@ -226,7 +234,9 @@
         "url": "https://github.com/Navipro70"
       },
       "category": "agent-tools",
-      "screenshots": [],
+      "screenshots": [
+        "./screenshots/mcp-sync/all-mcps.png"
+      ],
       "overview": "## What you get\n\nOne list of MCP servers for every agent provider you enabled in bb: Claude\nCode, Codex, Antigravity, and also Gemini CLI and Cursor. Each server shows\nonce, with its state in each provider: connected, needs sign-in, failed,\ndisabled, or not installed.\n\n- **Add MCP**: paste the install snippet from a server's docs (JSON, a\n  `claude mcp add` line, a command or a URL) and it is installed into every\n  provider at once. With only a docs link, an agent reads the page and does\n  it for you.\n- **All MCPs**: one row per server and one column per provider. Install,\n  sign in, switch off or remove a server in one provider or in all of them.\n- **A tab per provider**: working servers first, then the ones that fail or\n  need sign-in, the disabled ones, and the ones it does not have yet, with\n  **Install all missing**. For Claude Code it also lists what its plugins and\n  claude.ai connectors bring.\n- **Sign in** opens the provider's own browser sign-in for a remote server\n  (Claude Code and Codex); **Sign in to N** walks through all of them.\n- **For agents**: a skill and `bb mcp-sync add / login / disable / remove`,\n  so \"install this MCP\" from any agent lands in every provider.\n- **Quiet threads**: hides bb's \"MCP server … needs you to sign in again\"\n  rows in thread timelines (a setting turns this off).\n\n## How the library works\n\nThe library fills itself from each provider's user-level MCP config and\nkeeps every server it has seen, so a server removed from one provider can be\ninstalled again. API keys in `env` and headers travel with a server; OAuth\nsign-ins belong to each provider. Only the providers enabled in Settings →\nProviders appear.\n\n## Requirements\n\nThe provider CLIs (`claude`, `codex`, `agy`) on the BB host. The library\nstays on that machine.\n",
       "source": {
         "git": {
@@ -254,7 +264,9 @@
         "url": "https://github.com/Navipro70"
       },
       "category": "thread-content",
-      "screenshots": [],
+      "screenshots": [
+        "./screenshots/background-tray/settings.png"
+      ],
       "overview": "## What you get\n\nA richer tray above the composer for every running background agent and\nbackground shell command in the open thread.\n\n- **Subagents at a glance.** Each running subagent shows its resolved model and\n  reasoning effort (for example `Opus 5.5 · high`), live context fill (`167k\n  17%`, tinted amber at 70%+ and red at 85%+), step progress (`1/3`) or current\n  human status, elapsed time, and **Stop**.\n- **Visual plan progress on expand.** Click any subagent row for a progress bar\n  and numbered step list (`1. … Done`, `2. … In progress`, `3. … Pending`)\n  populated from `TodoWrite`, `TaskCreate`/`TaskUpdate`, or\n  `background_tray_progress`, falling back to numbered plans in the subagent's\n  brief plus its human status notes — without raw tool-call noise.\n- **Background commands: what and why first.** Each running command shows its\n  clean description, elapsed time, a `quiet Nm` amber pill once it stops\n  producing output past your threshold (default 5 minutes), and **Stop**.\n  Expand a row to see why the agent started it, who started it, silence time,\n  and any output; the raw shell command stays tucked behind a **Show shell\n  command** toggle.\n- **One tray, no duplicate.** Hides BB's built-in background tasks card by\n  default (`hideNativeTray` setting) so only Background Tray sits above the\n  composer.\n- **Agent tools and CLI.** `bb background-tray list|stop`,\n  `background_tray_list`, `background_tray_stop`, and\n  `background_tray_progress` let agents report structured steps and stop\n  obsolete or hung background commands cleanly.\n\n## How it works\n\nThe server queries BB's `experimental_backgroundTasks` API and correlates each\ntask with the thread's event stream (`delegation`, `commandExecution`, and\nsurrounding agent notes) to find the caller, purpose, and output file. A host\nworker on the thread's machine reads Claude Code's `agent-*.meta.json` and\n`agent-*.jsonl` files (cached by size and mtime) for model, reasoning effort,\nlive context tokens, plan steps, and human status updates, and tails background\ncommand `.output` files for live output and silence time. Nothing leaves the\nmachine.\n\n## Requirements\n\n- BB 0.51 or newer (uses `experimental_backgroundTasks` and composer banners).\n- Model, effort, live context fill, and step parsing read Claude Code's local\n  subagent files; other providers still show task descriptions, live status,\n  and **Stop**.\n",
       "source": {
         "git": {
@@ -283,7 +295,10 @@
         "url": "https://github.com/Navipro70"
       },
       "category": "token-usage-and-limits",
-      "screenshots": [],
+      "screenshots": [
+        "./screenshots/usage-hud/popover.png",
+        "./screenshots/usage-hud/composer-pill.png"
+      ],
       "overview": "## What you get\n\n- **Antigravity 5h & 7d quotas.** Reads Gemini and Claude & GPT five-hour and\n  weekly windows (plus banked resets when present) through `agy usage --json`\n  without accessing macOS Keychain, and publishes them over BB's\n  `provider-usage.v1` contract.\n- **Drag-to-reorder visibility filter.** Reorder providers by dragging their\n  left grip handle in the **Visible providers** popover or in plugin settings,\n  and hide providers you do not use in one click.\n- **Banked limit resets with confirmation.** Shows remaining reset credits and\n  expiration dates for Claude Code (Full, Fable, 5h, and weekly), Codex\n  (monthly rate-limit resets), and Antigravity (display-only). Claude Code and\n  Codex resets include a **Reset** action guarded by a confirmation alert\n  dialog so credits cannot be consumed by accident.\n- **Contextual 5-hour limit pill in the composer.** A compact two-row indicator\n  and countdown right inside the thread and new-thread composer that adapts to\n  your active provider and model (Claude Code 5h, Antigravity Gemini 5h, or\n  Antigravity Claude & GPT 5h). Click it to open the full Usage HUD popover.\n- **CLI support.** Inspect quotas and resets, reorder providers, or toggle\n  hidden providers with `bb usage-hud status`, `bb usage-hud order <ids|reset>`,\n  `bb usage-hud hide <id>`, and `bb usage-hud show <id>`.\n\n## Requirements\n\n- BB 0.51 or newer.\n- A signed-in `agy` CLI on the primary host for Antigravity quotas. Other\n  providers are discovered automatically from any installed `provider-usage.v1`\n  plugin.\n",
       "source": {
         "git": {
@@ -310,7 +325,9 @@
         "url": "https://github.com/Navipro70"
       },
       "category": "thread-content",
-      "screenshots": [],
+      "screenshots": [
+        "./screenshots/fallback-editor/editor.png"
+      ],
       "overview": "## What you get\n\nEdit any UTF-8 text file that falls through to BB's read-only preview —\ndotfiles like `.env`, `.env.local`, and `.zshrc`, extensionless files like\n`Dockerfile` and `Makefile`, shell scripts without an extension, and text files\noutside the thread's workspace.\n\n- Files already claimed by BB's built-in **File Editor** (`monaco-editor`) keep\n  opening in Monaco untouched.\n- Any other live UTF-8 file up to 8 MB gets an **Edit** button in the preview\n  bar, `Cmd/Ctrl+S` saving, `Reload`, and compare-and-swap conflict detection\n  (`Keep disk version` / `Save my edits` / `Undo`) so agent edits are never\n  overwritten silently.\n- Binary files (video, audio, images, PDFs), git-ref snapshots, and synthetic\n  snippets stay read-only automatically.\n\n## How it works\n\nThe plugin registers an `experimental_sourceCodeRenderer`. When BB's read-only\nfile preview renders text, the plugin checks on the host via `bb.sdk.files`\nwhether that path exists on disk as UTF-8 and matches the previewed SHA-256.\nOnly matching live files show the **Edit** control; everything else delegates\nstraight to BB's native `<Original />` renderer.\n",
       "source": {
         "git": {
