@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3
+
+- Persist provider limit reset snapshots in plugin KV storage (`resets-cache.v1`)
+  so reloads and server restarts keep resets visible immediately instead of
+  blanking out.
+- Stop invalidating cached resets on every `thread.idle` event, increase reset
+  cache TTL to 15 minutes, stagger Claude Code reset fetches after usage window
+  fetches, and automatically retry in the background after Anthropic HTTP 429
+  rate limits.
+
 ## 0.1.2
 
 - Add drag-and-drop handles (and keyboard arrow reordering) to the **Visible

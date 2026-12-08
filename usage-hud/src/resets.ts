@@ -13,8 +13,11 @@ const CLAUDE_GRANT_ID_RE = /^[a-z0-9_-]{1,40}$/;
 const CLAUDE_API_BASE = "https://api.anthropic.com";
 const CLAUDE_OAUTH_BETA = "oauth-2025-04-20";
 const CODEX_API_BASE = "https://chatgpt.com/backend-api";
-const RESET_CACHE_TTL_MS = 5 * 60_000;
-const RATE_LIMIT_BACKOFF_MS = 5 * 60_000;
+const RESET_CACHE_TTL_MS = 15 * 60_000;
+const CLAUDE_FORCE_MIN_AGE_MS = 2 * 60_000;
+const RATE_LIMIT_BACKOFF_MS = 2 * 60_000;
+const EMPTY_CACHE_BACKOFF_MS = 45_000;
+const FORCE_MIN_RETRY_GAP_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 12_000;
 
 const CLAUDE_CLEAR_LABELS: Record<string, string> = {
@@ -723,6 +726,7 @@ export async function redeemCodexReset(
 interface ResetCacheEntry {
   snapshot: ProviderResetsSnapshot;
   loadedAt: number;
+  lastAttemptAt: number;
   backoffUntil: number;
 }
 
@@ -733,10 +737,58 @@ interface ResetCacheEntry {
 export class ResetStore {
   private readonly cache = new Map<string, ResetCacheEntry>();
   private readonly inFlight = new Map<string, Promise<ProviderResetsSnapshot>>();
+  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly fetchFn: typeof fetch;
+  private onSnapshotChanged?: () => void;
 
-  constructor(fetchFn: typeof fetch = fetch) {
+  constructor(fetchFn: typeof fetch = fetch, onSnapshotChanged?: () => void) {
     this.fetchFn = fetchFn;
+    this.onSnapshotChanged = onSnapshotChanged;
+  }
+
+  dispose(): void {
+    for (const timer of this.retryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.retryTimers.clear();
+  }
+
+  private scheduleRetry(providerId: string, delayMs: number): void {
+    if (this.retryTimers.has(providerId)) return;
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(providerId);
+      this.getProviderResets(providerId, false).catch(() => {});
+    }, delayMs);
+    this.retryTimers.set(providerId, timer);
+  }
+
+  private clearRetry(providerId: string): void {
+    const existing = this.retryTimers.get(providerId);
+    if (existing) {
+      clearTimeout(existing);
+      this.retryTimers.delete(providerId);
+    }
+  }
+
+  hydrate(entries: Record<string, ProviderResetsSnapshot>): void {
+    for (const [providerId, snapshot] of Object.entries(entries)) {
+      if (!this.cache.has(providerId)) {
+        this.cache.set(providerId, {
+          snapshot,
+          loadedAt: 0,
+          lastAttemptAt: 0,
+          backoffUntil: 0,
+        });
+      }
+    }
+  }
+
+  exportSnapshots(): Record<string, ProviderResetsSnapshot> {
+    const out: Record<string, ProviderResetsSnapshot> = {};
+    for (const [providerId, entry] of this.cache.entries()) {
+      out[providerId] = entry.snapshot;
+    }
+    return out;
   }
 
   invalidate(providerId?: string): void {
@@ -779,9 +831,28 @@ export class ResetStore {
     const now = Date.now();
     const cached = this.cache.get(providerId);
     if (cached && now < cached.backoffUntil) {
-      return cached.snapshot;
+      const canBypassForForce =
+        force &&
+        cached.snapshot.resets.length === 0 &&
+        now - cached.lastAttemptAt >= FORCE_MIN_RETRY_GAP_MS;
+      if (!canBypassForForce) {
+        return cached.snapshot;
+      }
     }
-    if (!force && cached && now - cached.loadedAt < RESET_CACHE_TTL_MS) {
+    // Claude shares `/api/oauth/usage` with BB's built-in provider plugin and
+    // hits 429 quickly if polled back-to-back. Keep recently loaded resets on
+    // manual refresh unless the cache is empty or older than 2 minutes.
+    if (
+      providerId === "claude-code" &&
+      cached &&
+      cached.snapshot.resets.length > 0 &&
+      cached.loadedAt > 0
+    ) {
+      const minAge = force ? CLAUDE_FORCE_MIN_AGE_MS : RESET_CACHE_TTL_MS;
+      if (now - cached.loadedAt < minAge) {
+        return cached.snapshot;
+      }
+    } else if (!force && cached && now - cached.loadedAt < RESET_CACHE_TTL_MS) {
       return cached.snapshot;
     }
 
@@ -809,16 +880,18 @@ export class ResetStore {
     const creds = await readClaudeCredentials();
     if (!creds) {
       const empty = { email: null, resets: [] };
+      const now = Date.now();
       this.cache.set("claude-code", {
         snapshot: empty,
-        loadedAt: Date.now(),
+        loadedAt: now,
+        lastAttemptAt: now,
         backoffUntil: 0,
       });
       return empty;
     }
 
-    try {
-      const res = await this.fetchFn(
+    const runRequest = () =>
+      this.fetchFn(
         `${CLAUDE_API_BASE}/api/oauth/usage?cedar_ember=1&skip_spend=1`,
         {
           method: "GET",
@@ -832,24 +905,54 @@ export class ResetStore {
         },
       );
 
+    try {
+      let res = await runRequest();
+
+      // Anthropic's `/api/oauth/usage` can briefly 429 when BB's built-in
+      // provider-claude-code polls the same endpoint. Retry once briefly if
+      // no long Retry-After was sent.
       if (res.status === 429) {
         const retryAfterSec = Number.parseInt(
           res.headers.get("retry-after") ?? "",
           10,
         );
-        const backoffMs =
-          Number.isFinite(retryAfterSec) && retryAfterSec > 0
-            ? Math.max(retryAfterSec * 1000, RATE_LIMIT_BACKOFF_MS)
-            : RATE_LIMIT_BACKOFF_MS;
+        if (!Number.isFinite(retryAfterSec) || retryAfterSec <= 5) {
+          const waitMs =
+            Number.isFinite(retryAfterSec) && retryAfterSec > 0
+              ? retryAfterSec * 1000
+              : 1_500;
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          res = await runRequest();
+        }
+      }
+
+      if (res.status === 429) {
+        const now = Date.now();
+        const retryAfterSec = Number.parseInt(
+          res.headers.get("retry-after") ?? "",
+          10,
+        );
         const fallback = existing?.snapshot ?? {
           email: creds.email,
           resets: [],
         };
+        const minBackoff =
+          fallback.resets.length > 0
+            ? RATE_LIMIT_BACKOFF_MS
+            : EMPTY_CACHE_BACKOFF_MS;
+        const backoffMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.max(retryAfterSec * 1000, minBackoff)
+            : minBackoff;
         this.cache.set("claude-code", {
           snapshot: fallback,
-          loadedAt: existing?.loadedAt ?? Date.now(),
-          backoffUntil: Date.now() + backoffMs,
+          loadedAt: existing?.loadedAt ?? 0,
+          lastAttemptAt: now,
+          backoffUntil: now + backoffMs,
         });
+        if (fallback.resets.length === 0) {
+          this.scheduleRetry("claude-code", backoffMs + 1_000);
+        }
         return fallback;
       }
 
@@ -865,11 +968,15 @@ export class ResetStore {
         creds.organizationUuid,
       );
       const snapshot: ProviderResetsSnapshot = { email: creds.email, resets };
+      const now = Date.now();
+      this.clearRetry("claude-code");
       this.cache.set("claude-code", {
         snapshot,
-        loadedAt: Date.now(),
+        loadedAt: now,
+        lastAttemptAt: now,
         backoffUntil: 0,
       });
+      this.onSnapshotChanged?.();
       return snapshot;
     } catch {
       return existing?.snapshot ?? { email: creds.email, resets: [] };
@@ -881,9 +988,11 @@ export class ResetStore {
     const creds = readCodexCredentials();
     if (!creds) {
       const empty = { email: null, resets: [] };
+      const now = Date.now();
       this.cache.set("codex", {
         snapshot: empty,
-        loadedAt: Date.now(),
+        loadedAt: now,
+        lastAttemptAt: now,
         backoffUntil: 0,
       });
       return empty;
@@ -913,14 +1022,20 @@ export class ResetStore {
       ]);
 
       if (creditsRes.status === 429) {
+        const now = Date.now();
         const fallback = existing?.snapshot ?? {
           email: creds.email,
           resets: [],
         };
+        const backoffMs =
+          fallback.resets.length > 0
+            ? RATE_LIMIT_BACKOFF_MS
+            : EMPTY_CACHE_BACKOFF_MS;
         this.cache.set("codex", {
           snapshot: fallback,
-          loadedAt: existing?.loadedAt ?? Date.now(),
-          backoffUntil: Date.now() + RATE_LIMIT_BACKOFF_MS,
+          loadedAt: existing?.loadedAt ?? 0,
+          lastAttemptAt: now,
+          backoffUntil: now + backoffMs,
         });
         return fallback;
       }
@@ -934,11 +1049,14 @@ export class ResetStore {
         usageRes && usageRes.ok ? await usageRes.json().catch(() => null) : null;
       const resets = parseCodexResetCredits(creditsBody, usageBody);
       const snapshot: ProviderResetsSnapshot = { email: creds.email, resets };
+      const now = Date.now();
       this.cache.set("codex", {
         snapshot,
-        loadedAt: Date.now(),
+        loadedAt: now,
+        lastAttemptAt: now,
         backoffUntil: 0,
       });
+      this.onSnapshotChanged?.();
       return snapshot;
     } catch {
       return existing?.snapshot ?? { email: creds.email, resets: [] };
