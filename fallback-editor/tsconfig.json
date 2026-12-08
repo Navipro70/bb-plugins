@@ -18,7 +18,10 @@
   "include": [
     "server.ts",
     "server.test.ts",
+    "host.ts",
+    "contract.ts",
     "app.tsx",
+    "components",
     "lib"
   ]
 }

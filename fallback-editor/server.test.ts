@@ -27,6 +27,20 @@ type RpcHandlers = {
     content: string;
     expectedSha256: string | null;
   }) => Promise<unknown>;
+  open: (input: {
+    path: string;
+    source: {
+      kind: "workspace" | "host" | "thread-storage";
+      threadId: string | null;
+      environmentId: string | null;
+      projectId: string | null;
+      experimental_hostId?: string;
+    };
+  }) => Promise<unknown>;
+  format: (input: {
+    target: { path: string; rootPath: string; hostId: string | null };
+    content: string;
+  }) => Promise<unknown>;
 };
 
 function setup(overrides?: {
@@ -36,6 +50,8 @@ function setup(overrides?: {
   envGet?: ReturnType<typeof vi.fn>;
   storageLocation?: ReturnType<typeof vi.fn>;
   projectGet?: ReturnType<typeof vi.fn>;
+  hostCall?: ReturnType<typeof vi.fn>;
+  settings?: { formatOnSave: boolean; lintOnSave: boolean };
 }) {
   let handlers!: RpcHandlers;
   const read = overrides?.read ?? vi.fn();
@@ -52,7 +68,13 @@ function setup(overrides?: {
     overrides?.projectGet ??
     vi.fn().mockRejectedValue(new Error("project not found"));
 
+  const hostCall = overrides?.hostCall ?? vi.fn();
+  const settingsValues = overrides?.settings ?? { formatOnSave: true, lintOnSave: true };
+
   const bb = {
+    log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
+    settings: { define: vi.fn(() => ({ get: async () => settingsValues })) },
+    hosts: { experimental_client: vi.fn(() => ({ call: hostCall })) },
     rpc: {
       register: vi.fn((_contract: typeof rpcContract, h: RpcHandlers) => {
         handlers = h;
@@ -63,11 +85,12 @@ function setup(overrides?: {
       threads: { get: threadGet, storageLocation },
       environments: { get: envGet },
       projects: { get: projectGet },
+      system: { config: vi.fn().mockResolvedValue({ primaryHostId: "host_local" }) },
     },
   };
 
   plugin(bb as never);
-  return { handlers, read, write, threadGet, envGet, storageLocation };
+  return { handlers, read, write, threadGet, envGet, storageLocation, hostCall };
 }
 
 describe("targets", () => {
@@ -238,5 +261,83 @@ describe("fallback-editor server RPC", () => {
         expectedSha256: "stale_hash",
       }),
     ).toEqual({ outcome: "conflict", currentSha256: "disk_hash" });
+  });
+});
+
+describe("code editor opener and format RPC", () => {
+  const text = "const a = 1;\n";
+
+  it("opens a workspace file of an environment", async () => {
+    const read = vi.fn().mockResolvedValue({
+      content: text,
+      contentEncoding: "utf8",
+      sizeBytes: text.length,
+      sha256: sha256(text),
+    });
+    const envGet = vi.fn().mockResolvedValue({ path: "/repo", hostId: "host_1" });
+    const { handlers } = setup({ read, envGet });
+    const res = await handlers.open({
+      path: "src/a.ts",
+      source: { kind: "workspace", threadId: "thr_1", environmentId: "env_1", projectId: null },
+    });
+    expect(res).toEqual({
+      kind: "text",
+      content: text,
+      sha256: sha256(text),
+      target: { path: "/repo/src/a.ts", rootPath: "/repo", hostId: "host_1" },
+    });
+    expect(read).toHaveBeenCalledWith({ path: "/repo/src/a.ts", rootPath: "/repo", hostId: "host_1" });
+  });
+
+  it("refuses a workspace path that escapes the workspace", async () => {
+    const envGet = vi.fn().mockResolvedValue({ path: "/repo", hostId: "host_1" });
+    const { handlers } = setup({ envGet });
+    await expect(
+      handlers.open({
+        path: "../etc/passwd",
+        source: { kind: "workspace", threadId: null, environmentId: "env_1", projectId: null },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("runs the formatter on the primary host when the target has none", async () => {
+    const hostCall = vi.fn().mockResolvedValue({
+      content: "const a = 1;\n",
+      applied: ["prettier"],
+      diagnostics: [],
+      warnings: [],
+    });
+    const { handlers } = setup({ hostCall });
+    const res = await handlers.format({
+      target: { path: "/tmp/a.ts", rootPath: "/tmp", hostId: null },
+      content: "const a=1\n",
+    });
+    expect(res).toMatchObject({ status: "formatted", applied: ["prettier"] });
+    expect(hostCall).toHaveBeenCalledWith(
+      "format",
+      { path: "/tmp/a.ts", content: "const a=1\n", format: true, lint: true },
+      expect.objectContaining({ hostId: "host_local" }),
+    );
+  });
+
+  it("skips the host when both settings are off", async () => {
+    const hostCall = vi.fn();
+    const { handlers } = setup({ hostCall, settings: { formatOnSave: false, lintOnSave: false } });
+    const res = await handlers.format({
+      target: { path: "/tmp/a.ts", rootPath: "/tmp", hostId: "host_1" },
+      content: "x",
+    });
+    expect(res).toEqual({ status: "disabled" });
+    expect(hostCall).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed host call instead of throwing, so the save goes on", async () => {
+    const hostCall = vi.fn().mockRejectedValue(new Error("worker crashed"));
+    const { handlers } = setup({ hostCall });
+    const res = await handlers.format({
+      target: { path: "/tmp/a.ts", rootPath: "/tmp", hostId: "host_1" },
+      content: "x",
+    });
+    expect(res).toEqual({ status: "failed", reason: "worker crashed" });
   });
 });

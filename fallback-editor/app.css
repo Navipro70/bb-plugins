@@ -1,106 +1,106 @@
 .fe-root {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
-  min-height: 100%;
-}
-
-.fe-bar {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 10px;
-  border-bottom: 1px solid var(--border);
-  background: var(--background);
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-
-.fe-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
 }
 
-.fe-filename {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  color: var(--foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.fe-root-auto {
+  min-height: 100%;
 }
 
-.fe-badge {
+.fe-root-fill,
+.fe-tab {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+.fe-tab {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.fe-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.fe-root-fill .fe-editor {
+  overflow: hidden;
+}
+
+.fe-loading {
+  flex: 1 1 auto;
+  height: 100%;
+}
+
+/* A floating status that never takes a line from the code. */
+.fe-overlay {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.fe-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  background: var(--muted);
-  color: var(--muted-foreground);
-  white-space: nowrap;
-}
-
-.fe-badge-dirty {
-  color: var(--foreground);
-}
-
-.fe-badge-saved {
-  color: var(--foreground);
-}
-
-.fe-actions {
-  display: flex;
-  align-items: center;
   gap: 6px;
+  max-width: min(70%, 520px);
+  margin: 6px 12px 0 0;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+.fe-pill-dirty {
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+.fe-pill-warn {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--destructive) 45%, var(--border));
+}
+
+.fe-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--primary);
   flex-shrink: 0;
 }
 
-.fe-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--foreground);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.fe-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.fe-btn-primary {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-foreground);
-}
-
 @media (hover: hover) {
-  .fe-btn:not(:disabled):hover {
+  .fe-pill-dirty:hover {
     background: var(--muted);
-  }
-
-  .fe-btn-primary:not(:disabled):hover {
-    opacity: 0.9;
-    background: var(--primary);
   }
 }
 
 .fe-notice {
+  position: sticky;
+  top: 0;
+  z-index: 7;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -133,43 +133,4 @@
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
-}
-
-.fe-editor-wrap {
-  display: flex;
-  flex: 1 1 auto;
-  min-height: 360px;
-}
-
-.fe-textarea {
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: 60vh;
-  padding: 12px 14px;
-  border: 0;
-  outline: none;
-  resize: none;
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 13px;
-  line-height: 1.55;
-  tab-size: 2;
-}
-
-.fe-pre {
-  margin: 0;
-  padding: 12px 14px;
-  overflow: auto;
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 13px;
-  line-height: 1.55;
-  tab-size: 2;
-}
-
-.fe-pre-wrap {
-  white-space: pre-wrap;
-  word-break: break-word;
 }

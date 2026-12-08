@@ -1,23 +1,35 @@
 ## What you get
 
-Edit any UTF-8 text file that falls through to BB's read-only preview —
-dotfiles like `.env`, `.env.local`, and `.zshrc`, extensionless files like
-`Dockerfile` and `Makefile`, shell scripts without an extension, and text files
-outside the thread's workspace.
+A code editor that works the way VS Code does, everywhere BB shows a text file:
+the file is always editable, `Cmd/Ctrl+S` saves it, and the project's own
+formatter and linter run on save.
 
-- Files already claimed by BB's built-in **File Editor** (`monaco-editor`) keep
-  opening in Monaco untouched.
-- Any other live UTF-8 file up to 8 MB gets an **Edit** button in the preview
-  bar, `Cmd/Ctrl+S` saving, `Reload`, and compare-and-swap conflict detection
-  (`Keep disk version` / `Save my edits` / `Undo`) so agent edits are never
-  overwritten silently.
-- Binary files (video, audio, images, PDFs), git-ref snapshots, and synthetic
-  snippets stay read-only automatically.
+- **One editor everywhere.** Panel tabs for code and config files, inline
+  previews (such as File Explorer's), and files BB's built-in editor never
+  claims — `.env`, `.env.local`, `.zshrc`, `Dockerfile`, `Makefile`,
+  extensionless scripts, files outside the workspace. No Edit button.
+- **Format on save with the project's tools.** Biome, dprint or Prettier for
+  JS/TS/CSS/JSON/Markdown/YAML/HTML; ESLint `--fix` after it; ruff (or black)
+  for Python; gofmt, rustfmt, swiftformat, shfmt, stylua, clang-format and
+  `terraform fmt`. A tool runs only when the project has it (its config file or
+  its binary in `node_modules/.bin` / `.venv`), so nothing changes in repos
+  that don't use one. Files no formatter covers follow `.editorconfig`
+  (trailing whitespace, final newline). `Shift+Alt+F` formats without saving.
+- **Lint problems in the gutter.** What ESLint leaves after `--fix` shows as
+  markers with hover messages.
+- **Safe with agents.** A clean buffer follows edits made on disk; a dirty one
+  gets a "changed on disk" notice instead of a silent overwrite, and every
+  save is compare-and-swap.
+- Search (`Cmd+F`), multiple cursors, folding, bracket matching and syntax
+  highlighting in BB's current code theme, for ~80 languages.
 
-## How it works
+Diffs, git snapshots and binary files stay on BB's own read-only view.
+BB's built-in **File Editor** (Monaco) stays available under **Open with**.
 
-The plugin registers an `experimental_sourceCodeRenderer`. When BB's read-only
-file preview renders text, the plugin checks on the host via `bb.sdk.files`
-whether that path exists on disk as UTF-8 and matches the previewed SHA-256.
-Only matching live files show the **Edit** control; everything else delegates
-straight to BB's native `<Original />` renderer.
+## Settings
+
+`bb plugin config fallback-editor`:
+
+- **Format on save** (on) — run the project's formatter before writing.
+- **Apply linter fixes on save** (on) — run ESLint / Biome check / ruff check
+  autofix and show the problems left.
