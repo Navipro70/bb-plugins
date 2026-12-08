@@ -2,6 +2,8 @@
 
 Keep each project one click away in the sidebar's left rail.
 
+<img src="../screenshots/project-rail/rail.png" width="340" alt="Project Rail icons in the BB sidebar" />
+
 ## Use
 
 - **An icon per project** under Home in the rail: your own PNG, an emoji, or a

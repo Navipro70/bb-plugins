@@ -6,6 +6,8 @@ and human status updates) and readable background shell commands (description,
 purpose, origin, quiet/stuck detection, and Stop — with raw shell code tucked
 away) right above the thread composer.
 
+<img src="../screenshots/background-tray/settings.png" width="680" alt="Background Tray configuration in BB Settings" />
+
 ## Features
 
 - **Subagent rows**: resolved model + reasoning effort (`Opus 5.5 · high`),

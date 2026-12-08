@@ -4,6 +4,10 @@ Antigravity 5-hour and weekly quotas, drag-to-reorder provider visibility
 controls, banked limit reset tracking and confirmed redemption, and a live
 5-hour limit pill right inside the thread composer.
 
+<img src="../screenshots/usage-hud/popover.png" width="320" alt="Usage HUD sidebar popover showing Claude Code and Antigravity quotas" />
+
+<img src="../screenshots/usage-hud/composer-pill.png" width="560" alt="Live 5-hour quota pill inside the BB composer" />
+
 ## What you get
 
 - **Local Antigravity quotas without Keychain access.** Collects 5-hour and

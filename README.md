@@ -33,11 +33,15 @@ Native app, write a note, and the agent gets it as a composer pill with the
 element's `testID`, frame, and a marked screenshot. Needs a Mac with Xcode,
 Node.js, and idb for Annotate.
 
+<img src="./screenshots/serve-sim/panel.png" width="440" alt="Simulator (serve-sim) panel in BB" />
+
 ### [Project Rail](./project-rail)
 
 An icon per project in the sidebar's left rail. Click one to focus the thread
 list on that project, Cmd/Ctrl-click to start a thread there; drag to reorder,
 right-click to hide an icon or give the project a home page.
+
+<img src="./screenshots/project-rail/rail.png" width="340" alt="Project Rail icons in the BB sidebar" />
 
 ### [Project Accounts](./project-accounts)
 
@@ -51,6 +55,8 @@ A Cursor / VS Code style tree of the thread's workspace in the side panel:
 Seti file icons, git colors and letters, ignored files dimmed, and a file
 preview beside the tree. Open it from **Files** in the panel's Actions list.
 
+<img src="./screenshots/file-explorer/tree.png" width="440" alt="File Explorer tree with Seti icons and git colors" />
+
 ### [Thread Ports](./thread-ports)
 
 Every dev server a thread started, named after that thread: a **Ports** panel
@@ -58,12 +64,14 @@ in the sidebar footer and a segment above the composer, with Open, Copy, Stop,
 a LAN address for phones, and a jump to the thread. Knows the exact thread
 from the `BB_THREAD_ID` each agent process inherits.
 
+<img src="./screenshots/thread-ports/panel.png" width="320" alt="Thread Ports panel in the BB sidebar footer" />
+
 ### [Image Convert](./image-convert)
 
 Attach iPhone photos in BB: HEIC/HEIF, AVIF, TIFF and BMP attachments are
 converted to JPEG or PNG with macOS `sips` before upload. It steps aside for
 each format once BB converts it itself, and `bb image-convert status` says
-when to remove it.
+when to remove it. (Headless converter — no side-panel UI.)
 
 ### [MCP Sync](./mcp-sync)
 
@@ -73,6 +81,8 @@ provider, one-click install into a provider or everywhere, Install all
 missing, and browser sign-in. API keys in env and headers travel with a
 server.
 
+<img src="./screenshots/mcp-sync/all-mcps.png" width="760" alt="MCP Sync showing servers across Claude Code, Codex, and Antigravity" />
+
 ### [Background Tray](./background-tray)
 
 Live model, reasoning effort, context fill, step progress, and recent activity
@@ -80,6 +90,8 @@ for every running subagent right above the composer, plus expandable background
 commands with full command line, caller, live output tail, quiet/stuck
 detection, and **Stop**. Also exposes `bb background-tray` and agent tools so
 agents can inspect and cleanly stop obsolete background commands.
+
+<img src="./screenshots/background-tray/settings.png" width="680" alt="Background Tray configuration in BB Settings" />
 
 ### [Usage HUD](./usage-hud)
 
@@ -89,12 +101,18 @@ you can hide providers you do not use (such as Codex), and a live 5-hour quota
 ring inside the thread and new-thread composer tailored to the active provider
 and model.
 
+<img src="./screenshots/usage-hud/popover.png" width="320" alt="Usage HUD sidebar popover showing Claude Code and Antigravity quotas" />
+
+<img src="./screenshots/usage-hud/composer-pill.png" width="560" alt="Live 5-hour quota pill inside the BB composer" />
+
 ### [Fallback Editor](./fallback-editor)
 
 Edit any UTF-8 text file that falls through to BB's read-only preview —
 dotfiles like `.env`, `.env.local`, and `.zshrc`, extensionless files like
 `Dockerfile` and `Makefile`, and host files outside the workspace — with
 `Cmd/Ctrl+S` save and compare-and-swap conflict protection.
+
+<img src="./screenshots/fallback-editor/editor.png" width="520" alt="Fallback Editor editing a .env file in BB's right panel" />
 
 ## Layout
 
