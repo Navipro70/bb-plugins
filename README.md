@@ -16,6 +16,7 @@ bb plugin install mcp-sync@navipro-plugins
 bb plugin install background-tray@navipro-plugins
 bb plugin install usage-hud@navipro-plugins
 bb plugin install fallback-editor@navipro-plugins
+bb plugin install large-attachments@navipro-plugins
 ```
 
 `bb marketplace refresh navipro-plugins` re-reads the catalog; it never
@@ -72,6 +73,12 @@ Attach iPhone photos in BB: HEIC/HEIF, AVIF, TIFF and BMP attachments are
 converted to JPEG or PNG with macOS `sips` before upload. It steps aside for
 each format once BB converts it itself, and `bb image-convert status` says
 when to remove it. (Headless converter — no side-panel UI.)
+
+### [Large Attachments](./large-attachments)
+
+Attach files over BB's 35 MB limit, such as long screen recordings: they are
+saved on the BB machine and the composer gets a link to the file, so the
+agent reads it from disk instead of hitting "over the 35MB attachment limit".
 
 ### [MCP Sync](./mcp-sync)
 
