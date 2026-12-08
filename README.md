@@ -15,6 +15,7 @@ bb plugin install image-convert@navipro-plugins
 bb plugin install mcp-sync@navipro-plugins
 bb plugin install background-tray@navipro-plugins
 bb plugin install usage-hud@navipro-plugins
+bb plugin install fallback-editor@navipro-plugins
 ```
 
 `bb marketplace refresh navipro-plugins` re-reads the catalog; it never
@@ -87,6 +88,13 @@ Local Antigravity 5-hour and weekly quotas (Gemini and Claude & GPT via
 you can hide providers you do not use (such as Codex), and a live 5-hour quota
 ring inside the thread and new-thread composer tailored to the active provider
 and model.
+
+### [Fallback Editor](./fallback-editor)
+
+Edit any UTF-8 text file that falls through to BB's read-only preview —
+dotfiles like `.env`, `.env.local`, and `.zshrc`, extensionless files like
+`Dockerfile` and `Makefile`, and host files outside the workspace — with
+`Cmd/Ctrl+S` save and compare-and-swap conflict protection.
 
 ## Layout
 
