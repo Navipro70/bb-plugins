@@ -1,7 +1,7 @@
 {
   "name": "bb-plugin-usage-hud",
-  "version": "0.1.1",
-  "description": "Antigravity 5h/7d quotas, per-provider visibility controls in the sidebar usage card, and a live 5-hour limit pill in the thread composer.",
+  "version": "0.1.2",
+  "description": "Antigravity 5h/7d quotas, drag-to-reorder provider visibility controls, banked limit reset tracking and confirmed redemption, and a live 5-hour limit pill in the composer.",
   "type": "module",
   "license": "MIT",
   "author": {
@@ -32,7 +32,7 @@
   },
   "bb": {
     "name": "Usage HUD",
-    "description": "Antigravity 5h/7d quotas, per-provider visibility controls in the sidebar usage card, and a live 5-hour limit pill in the thread composer.",
+    "description": "Antigravity 5h/7d quotas, drag-to-reorder provider visibility controls, banked limit reset tracking and confirmed redemption, and a live 5-hour limit pill in the composer.",
     "branding": {
       "icon": "ChartColumn"
     },

@@ -123,6 +123,31 @@ export const providerIconSchema = z
   .union([z.string(), z.object({ glyph: z.string() })])
   .nullable();
 
+export const resetCreditSchema = z.object({
+  id: z.string().min(1),
+  providerId: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().nullable(),
+  remainingCount: z.number().int().min(1),
+  totalCount: z.number().int().min(1).nullable(),
+  expiresAt: z.string().nullable(),
+  clears: z.array(z.string()),
+  note: z.string().nullable(),
+  usableNow: z.boolean(),
+  canRedeem: z.boolean(),
+  unavailableReason: z.string().nullable(),
+  redeemKind: z.enum(["claude", "codex"]).nullable(),
+  redeemTargetId: z.string().nullable(),
+});
+
+export const redeemResetResultSchema = z.object({
+  ok: z.boolean(),
+  result: z.string(),
+  message: z.string(),
+  cleared: z.array(z.string()),
+  remainingCount: z.number().int().nonnegative().nullable(),
+});
+
 export const providerEntrySchema = z.object({
   id: z.string(),
   providerId: z.string(),
@@ -136,6 +161,7 @@ export const providerEntrySchema = z.object({
   observedAt: z.number().nullable(),
   refreshError: z.string().nullable(),
   usage: usageStateSchema.nullable(),
+  resets: z.array(resetCreditSchema).default([]),
 });
 
 export const machineGroupSchema = z.object({
@@ -157,6 +183,7 @@ export const knownProviderSchema = z.object({
 
 export const preferencesSchema = z.object({
   hiddenProviders: z.array(z.string()),
+  providerOrder: z.array(z.string()).default([]),
   showComposerPill: z.boolean(),
   showResetInPill: z.boolean(),
   enableAntigravitySource: z.boolean(),
@@ -196,6 +223,8 @@ export const composerUsageResponseSchema = z.object({
   showResetInPill: z.boolean(),
 });
 
+export type ResetCredit = z.infer<typeof resetCreditSchema>;
+export type RedeemResetResult = z.infer<typeof redeemResetResultSchema>;
 export type ProviderEntry = z.infer<typeof providerEntrySchema>;
 export type MachineGroup = z.infer<typeof machineGroupSchema>;
 export type KnownProvider = z.infer<typeof knownProviderSchema>;
@@ -225,10 +254,18 @@ export const usageHudRpcContract = defineRpcContract({
   updatePreferences: {
     input: z.object({
       hiddenProviders: z.array(z.string()).optional(),
+      providerOrder: z.array(z.string()).optional(),
       showComposerPill: z.boolean().optional(),
       showResetInPill: z.boolean().optional(),
       enableAntigravitySource: z.boolean().optional(),
     }),
     output: preferencesSchema,
+  },
+  redeemReset: {
+    input: z.object({
+      providerId: z.string().min(1),
+      resetId: z.string().min(1),
+    }),
+    output: redeemResetResultSchema,
   },
 });

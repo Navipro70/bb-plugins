@@ -4,7 +4,12 @@ import {
   useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import type { DashboardResponse, usageHudRpcContract } from "../contract";
+import type {
+  DashboardResponse,
+  RedeemResetResult,
+  usageHudRpcContract,
+} from "../contract";
+import { sortByProviderOrder } from "../provider-order";
 
 const POLL_MS = 2 * 60_000;
 
@@ -151,18 +156,45 @@ export function useDashboardStore() {
   const updatePreferences = useCallback(
     async (patch: {
       hiddenProviders?: string[];
+      providerOrder?: string[];
       showComposerPill?: boolean;
       showResetInPill?: boolean;
       enableAntigravitySource?: boolean;
     }) => {
       // Optimistically apply preference change so the UI never flickers.
       if (state.data) {
+        const nextOrder =
+          patch.providerOrder ?? state.data.preferences.providerOrder ?? [];
+        const nextKnownProviders =
+          patch.providerOrder !== undefined
+            ? sortByProviderOrder(
+                state.data.knownProviders,
+                (p) => p.id,
+                nextOrder,
+              )
+            : state.data.knownProviders;
+        const nextMachines =
+          patch.providerOrder !== undefined
+            ? state.data.machines.map((machine) => ({
+                ...machine,
+                providers: sortByProviderOrder(
+                  machine.providers,
+                  (entry) => entry.providerId,
+                  nextOrder,
+                ),
+              }))
+            : state.data.machines;
         const nextData: DashboardResponse = {
           ...state.data,
+          knownProviders: nextKnownProviders,
+          machines: nextMachines,
           preferences: {
             ...state.data.preferences,
             ...(patch.hiddenProviders !== undefined
               ? { hiddenProviders: patch.hiddenProviders }
+              : {}),
+            ...(patch.providerOrder !== undefined
+              ? { providerOrder: patch.providerOrder }
               : {}),
             ...(patch.showComposerPill !== undefined
               ? { showComposerPill: patch.showComposerPill }
@@ -185,11 +217,23 @@ export function useDashboardStore() {
     [pluginId, rpc, fetchDashboard],
   );
 
+  const redeemReset = useCallback(
+    async (providerId: string, resetId: string): Promise<RedeemResetResult> => {
+      const result = await rpc.call("redeemReset", { providerId, resetId });
+      if (result.ok) {
+        await fetchDashboard(true);
+      }
+      return result;
+    },
+    [rpc, fetchDashboard],
+  );
+
   return {
     data: snap.data,
     isRefreshing: snap.isRefreshing || Boolean(snap.data?.isRefreshing),
     refresh: () => fetchDashboard(true),
     reload: () => fetchDashboard(false),
     updatePreferences,
+    redeemReset,
   };
 }

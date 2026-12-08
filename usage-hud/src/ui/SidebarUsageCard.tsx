@@ -8,7 +8,12 @@ import {
   experimental_useSidebarThreads as useSidebarThreads,
   useBbContext,
 } from "@get-bb/plugin-sdk/app";
-import type { MachineGroup, ProviderEntry, UsageWindow } from "../contract";
+import type {
+  MachineGroup,
+  ProviderEntry,
+  ResetCredit,
+  UsageWindow,
+} from "../contract";
 import { usePortalScopeProps } from "@/lib/portal-scope";
 import { cn } from "@/lib/utils";
 import {
@@ -16,10 +21,18 @@ import {
   filterActiveWindows,
   formatCompactWindowLabel,
   formatPercent,
+  formatResetExpiry,
+  formatResetExpiryLong,
   formatShortCountdown,
   getTone,
+  isExpiringSoon,
   textToneClass,
 } from "./format";
+import { ProviderDragList } from "./ProviderDragList";
+import {
+  ResetConfirmDialog,
+  type PendingResetAction,
+} from "./ResetConfirmDialog";
 import { useDashboardStore } from "./usage-client-store";
 
 const ALL_TAB = "__all__";
@@ -89,20 +102,110 @@ function WindowBarRow({
   );
 }
 
+function ResetCreditRow({
+  reset,
+  nowMs,
+  onRequestRedeem,
+}: {
+  reset: ResetCredit;
+  nowMs: number;
+  onRequestRedeem: (reset: ResetCredit) => void;
+}) {
+  const expiryShort = formatResetExpiry(reset.expiresAt);
+  const expiryLong = formatResetExpiryLong(reset.expiresAt);
+  const expiringSoon = isExpiringSoon(reset.expiresAt, nowMs);
+  const actionable = reset.canRedeem && reset.usableNow;
+
+  const tooltipParts = [
+    reset.description ?? reset.label,
+    reset.clears.length > 0 ? `Clears: ${reset.clears.join(", ")}` : null,
+    reset.remainingCount > 1
+      ? `${reset.remainingCount} remaining`
+      : "1 remaining",
+    expiryLong ? `Expires ${expiryLong}` : null,
+    !actionable && reset.unavailableReason ? reset.unavailableReason : null,
+  ].filter(Boolean);
+  const tooltip = tooltipParts.join(" · ");
+
+  return (
+    <div
+      className="flex items-center justify-between gap-2 text-[11px] leading-tight"
+      title={tooltip}
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Icon
+          name="RotateCcw"
+          className={cn(
+            "size-3 shrink-0",
+            actionable ? "text-primary" : "text-muted-foreground/70",
+          )}
+        />
+        <span className="truncate text-muted-foreground">{reset.label}</span>
+        {reset.remainingCount > 1 ? (
+          <span className="shrink-0 rounded bg-muted px-1 py-0.25 text-[10px] font-medium tabular-nums text-foreground">
+            ×{reset.remainingCount}
+          </span>
+        ) : null}
+        {expiryShort ? (
+          <span
+            className={cn(
+              "shrink-0 tabular-nums text-[10px]",
+              expiringSoon ? "font-medium text-amber-500" : "text-muted-foreground/75",
+            )}
+          >
+            {expiryShort}
+          </span>
+        ) : null}
+      </div>
+
+      {reset.canRedeem ? (
+        <button
+          type="button"
+          disabled={!actionable}
+          onClick={() => onRequestRedeem(reset)}
+          title={
+            actionable
+              ? `Use ${reset.label} (confirmation required)`
+              : reset.unavailableReason ?? "Unavailable right now"
+          }
+          className={cn(
+            "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring",
+            actionable
+              ? "uh-reset-btn cursor-pointer border-sidebar-border bg-muted/50 text-foreground"
+              : "cursor-not-allowed border-sidebar-border/60 bg-transparent text-muted-foreground/55",
+          )}
+        >
+          Reset
+        </button>
+      ) : (
+        <span
+          className="shrink-0 text-[10px] text-muted-foreground/70"
+          title={reset.unavailableReason ?? undefined}
+        >
+          {reset.unavailableReason ?? "Banked"}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function AccountBlock({
   entry,
   showProviderIcon,
   nowMs,
+  onRequestRedeem,
 }: {
   entry: ProviderEntry;
   showProviderIcon: boolean;
   nowMs: number;
+  onRequestRedeem: (entry: ProviderEntry, reset: ResetCredit) => void;
 }) {
   const usage = entry.usage;
   const planLabel = usage?.planLabel ?? null;
   const heading = entry.accountLabel ?? entry.displayName;
   const activeWindows =
     usage?.status === "ok" ? filterActiveWindows(usage.windows, nowMs) : [];
+  const resets = entry.resets ?? [];
 
   return (
     <div className="space-y-2 border-t border-sidebar-border pt-2.5 first:border-t-0 first:pt-0">
@@ -161,6 +264,19 @@ function AccountBlock({
         <p className="text-xs text-muted-foreground">{usage.message}</p>
       )}
 
+      {resets.length > 0 ? (
+        <div className="space-y-1 border-t border-sidebar-border/60 pt-1.5">
+          {resets.map((reset) => (
+            <ResetCreditRow
+              key={reset.id}
+              reset={reset}
+              nowMs={nowMs}
+              onRequestRedeem={(r) => onRequestRedeem(entry, r)}
+            />
+          ))}
+        </div>
+      ) : null}
+
       {entry.refreshError ? (
         <p className="text-[11px] text-amber-500">{entry.refreshError}</p>
       ) : null}
@@ -179,11 +295,14 @@ export function UsageHudCard({
   const portalProps = usePortalScopeProps();
   const { threadId } = useBbContext();
   const sidebarThreads = useSidebarThreads();
-  const { data, isRefreshing, refresh, updatePreferences } =
+  const { data, isRefreshing, refresh, updatePreferences, redeemReset } =
     useDashboardStore();
 
   const machineStorageKey = `bb.${pluginId}.selected-machine.v1`;
   const [savingFilter, setSavingFilter] = useState(false);
+  const [pendingReset, setPendingReset] = useState<PendingResetAction | null>(
+    null,
+  );
   const [selectedMachineId, setSelectedMachineId] = useState<string | null>(() =>
     readStored(machineStorageKey),
   );
@@ -278,10 +397,10 @@ export function UsageHudCard({
   }, [selectedTab, groupedByProvider]);
 
   const toggleProviderVisibility = useCallback(
-    async (providerId: string) => {
+    async (providerId: string, nextVisible: boolean) => {
       if (!data) return;
       const current = new Set(data.preferences.hiddenProviders);
-      if (current.has(providerId)) {
+      if (nextVisible) {
         current.delete(providerId);
       } else {
         current.add(providerId);
@@ -294,6 +413,25 @@ export function UsageHudCard({
       }
     },
     [data, updatePreferences],
+  );
+
+  const reorderProviders = useCallback(
+    async (orderedIds: string[]) => {
+      setSavingFilter(true);
+      try {
+        await updatePreferences({ providerOrder: orderedIds });
+      } finally {
+        setSavingFilter(false);
+      }
+    },
+    [updatePreferences],
+  );
+
+  const handleRequestRedeem = useCallback(
+    (entry: ProviderEntry, reset: ResetCredit) => {
+      setPendingReset({ entry, reset });
+    },
+    [],
   );
 
   const selectMachine = useCallback(
@@ -466,55 +604,26 @@ export function UsageHudCard({
               side="top"
               align="end"
               sideOffset={6}
-              className="z-50 w-56 rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-md outline-none"
+              className="z-50 w-60 rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-md outline-none"
             >
-              <p className="px-1.5 pb-1.5 text-[11px] font-medium text-muted-foreground">
-                Visible providers
-              </p>
-              <div className="space-y-0.5">
-                {(data?.knownProviders ?? []).map((provider) => {
-                  const visible = !hiddenSet.has(provider.id);
-                  return (
-                    <button
-                      key={provider.id}
-                      type="button"
-                      disabled={savingFilter}
-                      onClick={() => toggleProviderVisibility(provider.id)}
-                      className="uh-row-hover flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left text-xs disabled:opacity-50"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <ProviderIcon
-                          providerKind="agent"
-                          provider={{
-                            id: provider.id,
-                            logoUrl: provider.logoUrl,
-                            icon: provider.icon,
-                            strings: provider.iconTint
-                              ? { iconTint: provider.iconTint }
-                              : undefined,
-                          }}
-                          fallback="Bot"
-                          className="size-3.5 shrink-0"
-                        />
-                        <span className="truncate text-foreground">
-                          {provider.displayName}
-                        </span>
-                      </span>
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "flex size-4 shrink-0 items-center justify-center rounded border",
-                          visible
-                            ? "border-primary bg-primary text-primary-foreground"
-                            : "border-border bg-transparent",
-                        )}
-                      >
-                        {visible ? <Icon name="Check" className="size-3" /> : null}
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="flex items-center justify-between px-1.5 pb-1.5">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Visible providers
+                </p>
+                {(data?.knownProviders.length ?? 0) > 1 ? (
+                  <span className="text-[10px] text-muted-foreground/70">
+                    Drag to order
+                  </span>
+                ) : null}
               </div>
+              <ProviderDragList
+                providers={data?.knownProviders ?? []}
+                hiddenSet={hiddenSet}
+                disabled={savingFilter}
+                variant="compact"
+                onToggleVisibility={toggleProviderVisibility}
+                onReorder={reorderProviders}
+              />
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
@@ -585,6 +694,7 @@ export function UsageHudCard({
                 entry={entry}
                 showProviderIcon={true}
                 nowMs={nowMs}
+                onRequestRedeem={handleRequestRedeem}
               />
             ))}
           </div>
@@ -596,11 +706,18 @@ export function UsageHudCard({
                 entry={entry}
                 showProviderIcon={false}
                 nowMs={nowMs}
+                onRequestRedeem={handleRequestRedeem}
               />
             ))}
           </div>
         ) : null}
       </div>
+
+      <ResetConfirmDialog
+        pending={pendingReset}
+        onClose={() => setPendingReset(null)}
+        onConfirm={redeemReset}
+      />
     </div>
   );
 }

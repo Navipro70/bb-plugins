@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { UsageMeasurement, UsageWindow } from "./contract";
+import type { ResetCredit, UsageMeasurement, UsageWindow } from "./contract";
 
 const execFileAsync = promisify(execFile);
 
@@ -25,6 +25,28 @@ const agyGroupSchema = z.object({
   buckets: z.array(agyBucketSchema),
 });
 
+const agyBankedResetItemSchema = z.object({
+  reset_id: z.string().optional(),
+  resetId: z.string().optional(),
+  display_label: z.string().optional(),
+  displayLabel: z.string().optional(),
+  expire_time: z.string().nullable().optional(),
+  expireTime: z.string().nullable().optional(),
+  claimable: z.boolean().optional(),
+  ineligible_reason: z.string().nullable().optional(),
+  ineligibleReason: z.string().nullable().optional(),
+  remaining_count: z.number().int().nonnegative().optional(),
+  remainingCount: z.number().int().nonnegative().optional(),
+  bucket_ids: z.array(z.string()).optional(),
+  bucketIds: z.array(z.string()).optional(),
+});
+
+const agyBankedResetSummarySchema = z.object({
+  total_remaining: z.number().int().nonnegative().optional(),
+  claimable_count: z.number().int().nonnegative().optional(),
+  expires_in: z.string().nullable().optional(),
+});
+
 const agyUsagePayloadSchema = z.object({
   status: z.string().optional(),
   command: z
@@ -34,6 +56,13 @@ const agyUsagePayloadSchema = z.object({
         .object({
           description: z.string().optional(),
           groups: z.array(agyGroupSchema),
+          banked_resets: z
+            .union([
+              z.array(agyBankedResetItemSchema),
+              agyBankedResetSummarySchema,
+            ])
+            .nullable()
+            .optional(),
         })
         .optional(),
     })
@@ -110,7 +139,75 @@ function extractJsonObject(stdout: string): unknown {
   throw new Error("No JSON payload in agy usage output.");
 }
 
-export function parseAgyUsageJson(stdout: string): UsageWindow[] {
+function parseAgyBankedResets(
+  raw: z.infer<typeof agyUsagePayloadSchema>["command"],
+): ResetCredit[] {
+  const banked = raw?.data?.banked_resets;
+  if (!banked) return [];
+
+  if (Array.isArray(banked)) {
+    const out: ResetCredit[] = [];
+    for (const item of banked) {
+      const remaining = item.remaining_count ?? item.remainingCount ?? 1;
+      if (remaining <= 0) continue;
+      const id = item.reset_id ?? item.resetId ?? `agy-banked-${out.length}`;
+      const label = (item.display_label ?? item.displayLabel ?? "Banked reset").trim();
+      const expiresAt = normalizeResetTime(item.expire_time ?? item.expireTime);
+      const claimable = Boolean(item.claimable);
+      const rawReason = item.ineligible_reason ?? item.ineligibleReason ?? null;
+      const bucketIds = item.bucket_ids ?? item.bucketIds ?? [];
+      out.push({
+        id: `agy:${id}`,
+        providerId: "acp-antigravity",
+        label,
+        description: null,
+        remainingCount: remaining,
+        totalCount: null,
+        expiresAt,
+        clears: bucketIds,
+        note: "Redeem in Antigravity CLI via /usage",
+        usableNow: claimable,
+        canRedeem: false,
+        unavailableReason: claimable
+          ? "Redeem via agy /usage"
+          : rawReason || "Not claimable right now",
+        redeemKind: null,
+        redeemTargetId: null,
+      });
+    }
+    return out;
+  }
+
+  const total = banked.total_remaining ?? 0;
+  if (total <= 0) return [];
+  const claimableCount = banked.claimable_count ?? 0;
+  return [
+    {
+      id: "agy:banked-summary",
+      providerId: "acp-antigravity",
+      label: "Banked reset",
+      description: banked.expires_in ? `Expires in ${banked.expires_in}` : null,
+      remainingCount: total,
+      totalCount: null,
+      expiresAt: null,
+      clears: [],
+      note: "Redeem in Antigravity CLI via /usage",
+      usableNow: claimableCount > 0,
+      canRedeem: false,
+      unavailableReason:
+        claimableCount > 0
+          ? "Redeem via agy /usage"
+          : "Not claimable right now",
+      redeemKind: null,
+      redeemTargetId: null,
+    },
+  ];
+}
+
+export function parseAgyUsageOutput(stdout: string): {
+  windows: UsageWindow[];
+  resets: ResetCredit[];
+} {
   const raw = extractJsonObject(stdout);
   const parsed = agyUsagePayloadSchema.safeParse(raw);
   if (!parsed.success || !parsed.data.command?.data) {
@@ -160,7 +257,12 @@ export function parseAgyUsageJson(stdout: string): UsageWindow[] {
     }
   }
 
-  return windows;
+  const resets = parseAgyBankedResets(parsed.data.command);
+  return { windows, resets };
+}
+
+export function parseAgyUsageJson(stdout: string): UsageWindow[] {
+  return parseAgyUsageOutput(stdout).windows;
 }
 
 export function findAgyBinary(): string | null {
@@ -196,9 +298,14 @@ function buildAugmentedPath(): string {
   return Array.from(new Set([...extra, ...existing])).join(":");
 }
 
-export async function collectAntigravityUsage(
+export interface AntigravityCollection {
+  measurement: UsageMeasurement;
+  resets: ResetCredit[];
+}
+
+export async function collectAntigravityUsageWithResets(
   signal?: AbortSignal,
-): Promise<UsageMeasurement> {
+): Promise<AntigravityCollection> {
   const binary = findAgyBinary() ?? "agy";
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -218,30 +325,41 @@ export async function collectAntigravityUsage(
     );
 
     const combined = `${stdout}\n${stderr}`.toLowerCase();
-    if (!stdout.trim() && (combined.includes("login") || combined.includes("sign in") || combined.includes("unauthenticated"))) {
+    if (
+      !stdout.trim() &&
+      (combined.includes("login") ||
+        combined.includes("sign in") ||
+        combined.includes("unauthenticated"))
+    ) {
       return {
-        accountKey: null,
-        observedAt: null,
-        usage: {
-          status: "unauthenticated",
-          plan: null,
-          accountEmail: null,
-          planLabel: null,
+        measurement: {
+          accountKey: null,
+          observedAt: null,
+          usage: {
+            status: "unauthenticated",
+            plan: null,
+            accountEmail: null,
+            planLabel: null,
+          },
         },
+        resets: [],
       };
     }
 
-    const windows = parseAgyUsageJson(stdout);
+    const { windows, resets } = parseAgyUsageOutput(stdout);
     return {
-      accountKey: null,
-      observedAt: Date.now(),
-      usage: {
-        status: "ok",
-        plan: null,
-        accountEmail: null,
-        planLabel: null,
-        windows,
+      measurement: {
+        accountKey: null,
+        observedAt: Date.now(),
+        usage: {
+          status: "ok",
+          plan: null,
+          accountEmail: null,
+          planLabel: null,
+          windows,
+        },
       },
+      resets,
     };
   } catch (err: unknown) {
     const error = err as NodeJS.ErrnoException & {
@@ -250,14 +368,17 @@ export async function collectAntigravityUsage(
     };
     if (error?.code === "ENOENT") {
       return {
-        accountKey: null,
-        observedAt: null,
-        usage: {
-          status: "not_installed",
-          plan: null,
-          accountEmail: null,
-          planLabel: null,
+        measurement: {
+          accountKey: null,
+          observedAt: null,
+          usage: {
+            status: "not_installed",
+            plan: null,
+            accountEmail: null,
+            planLabel: null,
+          },
         },
+        resets: [],
       };
     }
     const text = `${error?.stderr ?? ""}\n${error?.stdout ?? ""}\n${error?.message ?? ""}`.toLowerCase();
@@ -268,26 +389,32 @@ export async function collectAntigravityUsage(
       text.includes("no credentials")
     ) {
       return {
-        accountKey: null,
-        observedAt: null,
-        usage: {
-          status: "unauthenticated",
-          plan: null,
-          accountEmail: null,
-          planLabel: null,
+        measurement: {
+          accountKey: null,
+          observedAt: null,
+          usage: {
+            status: "unauthenticated",
+            plan: null,
+            accountEmail: null,
+            planLabel: null,
+          },
         },
+        resets: [],
       };
     }
     if (text.includes("expired") || text.includes("token")) {
       return {
-        accountKey: null,
-        observedAt: null,
-        usage: {
-          status: "expired",
-          plan: null,
-          accountEmail: null,
-          planLabel: null,
+        measurement: {
+          accountKey: null,
+          observedAt: null,
+          usage: {
+            status: "expired",
+            plan: null,
+            accountEmail: null,
+            planLabel: null,
+          },
         },
+        resets: [],
       };
     }
     const detail =
@@ -295,17 +422,27 @@ export async function collectAntigravityUsage(
       error?.message ||
       "Could not collect Antigravity usage.";
     return {
-      accountKey: null,
-      observedAt: null,
-      usage: {
-        status: "error",
-        plan: null,
-        accountEmail: null,
-        planLabel: null,
-        message: detail.slice(0, 180),
+      measurement: {
+        accountKey: null,
+        observedAt: null,
+        usage: {
+          status: "error",
+          plan: null,
+          accountEmail: null,
+          planLabel: null,
+          message: detail.slice(0, 180),
+        },
       },
+      resets: [],
     };
   }
+}
+
+export async function collectAntigravityUsage(
+  signal?: AbortSignal,
+): Promise<UsageMeasurement> {
+  const { measurement } = await collectAntigravityUsageWithResets(signal);
+  return measurement;
 }
 
 /**

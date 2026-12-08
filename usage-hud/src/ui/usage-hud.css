@@ -15,4 +15,13 @@
   .uh-row-hover:hover {
     background-color: var(--accent, hsl(var(--accent)));
   }
+
+  .uh-drag-handle:hover {
+    color: var(--foreground, hsl(var(--foreground)));
+  }
+
+  .uh-reset-btn:hover {
+    background-color: var(--accent, hsl(var(--accent)));
+    border-color: var(--ring, var(--border));
+  }
 }

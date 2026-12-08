@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
-  collectAntigravityUsage,
+  collectAntigravityUsageWithResets,
   isAntigravityProvider,
   selectComposerWindow,
 } from "./antigravity";
@@ -15,12 +15,16 @@ import {
   type KnownProvider,
   type MachineGroup,
   type ProviderEntry,
+  type RedeemResetResult,
+  type ResetCredit,
   type UsageHudPreferences,
   type UsageMeasurement,
   type UsageResource,
   type UsageState,
   type UsageWindow,
 } from "./contract";
+import { sortByProviderOrder } from "./provider-order";
+import { ResetStore } from "./resets";
 
 const CACHE_TTL_MS = 2 * 60_000;
 const RPC_TIMEOUT_MS = 35_000;
@@ -183,8 +187,11 @@ export class UsageStore {
   private readonly cache = new Map<string, CachedMeasurement>();
   private readonly errors = new Map<string, string>();
   private readonly inFlight = new Map<string, InFlightFetch>();
+  private readonly resetStore = new ResetStore();
+  private antigravityResets: ResetCredit[] = [];
   private cacheHydrated = false;
   private backgroundRefreshRunning = false;
+  private backgroundResetsRunning = false;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -206,6 +213,7 @@ export class UsageStore {
     for (const entry of this.cache.values()) {
       entry.loadedAt = 0;
     }
+    this.resetStore.invalidate();
   }
 
   private resourceKey(pluginId: string, resourceId: string): string {
@@ -321,13 +329,14 @@ export class UsageStore {
       }
       await running.promise.catch(() => {});
     }
-    const promise = collectAntigravityUsage(signal)
-      .then((measurement) => {
+    const promise = collectAntigravityUsageWithResets(signal)
+      .then(({ measurement, resets }) => {
         const normalized = normalizeMeasurement(measurement);
         if (normalized.usage.status === "error") {
           this.errors.set(key, normalized.usage.message);
         } else {
           this.cache.set(key, { value: normalized, loadedAt: Date.now() });
+          this.antigravityResets = resets;
           this.errors.delete(key);
           this.schedulePersist();
         }
@@ -427,6 +436,40 @@ export class UsageStore {
         this.bb.rpc.experimental_invalidate(["dashboard"]);
         this.bb.realtime.publish("usage-changed", {});
       });
+  }
+
+  private startBackgroundResetsRefresh(providerIds: string[]): void {
+    if (providerIds.length === 0 || this.backgroundResetsRunning) return;
+    this.backgroundResetsRunning = true;
+    Promise.all(
+      providerIds.map((id) =>
+        this.resetStore.getProviderResets(id, false).catch(() => null),
+      ),
+    )
+      .finally(() => {
+        this.backgroundResetsRunning = false;
+        this.bb.rpc.experimental_invalidate(["dashboard"]);
+        this.bb.realtime.publish("usage-changed", {});
+      });
+  }
+
+  async redeemReset(
+    providerId: string,
+    resetId: string,
+  ): Promise<RedeemResetResult> {
+    const result = await this.resetStore.redeem(providerId, resetId);
+    if (result.ok) {
+      this.markAllStale();
+      // Refresh the redeemed provider's usage and remaining reset credits so
+      // the dashboard reflects the cleared limits immediately.
+      await Promise.all([
+        this.resetStore.getProviderResets(providerId, true).catch(() => null),
+        this.getDashboard(true).catch(() => null),
+      ]);
+      this.bb.rpc.experimental_invalidate(["dashboard"]);
+      this.bb.realtime.publish("usage-changed", {});
+    }
+    return result;
   }
 
   private buildProviderMetaMap(
@@ -575,8 +618,21 @@ export class UsageStore {
       }
     }
 
+    const resetEligibleProviders = Array.from(
+      new Set(
+        eligible
+          .map((item) => item.resource.providerId)
+          .filter((id) => id === "claude-code" || id === "codex"),
+      ),
+    );
+
     if (force) {
-      await this.fetchItems(eligible, true);
+      await Promise.all([
+        this.fetchItems(eligible, true),
+        ...resetEligibleProviders.map((id) =>
+          this.resetStore.getProviderResets(id, true).catch(() => null),
+        ),
+      ]);
     } else {
       // Stale-while-revalidate: never block callers when we already have a
       // cached value. Only await cold-start entries that have never been read.
@@ -594,11 +650,24 @@ export class UsageStore {
       }
 
       if (uncached.length > 0 && stale.length === 0 && this.cache.size === 0) {
-        await this.fetchItems(uncached, false);
+        await Promise.all([
+          this.fetchItems(uncached, false),
+          ...resetEligibleProviders.map((id) =>
+            this.resetStore.getProviderResets(id, false).catch(() => null),
+          ),
+        ]);
       } else {
         this.startBackgroundRefresh([...uncached, ...stale]);
+        const staleResetProviders = resetEligibleProviders.filter((id) =>
+          this.resetStore.needsRefresh(id, now),
+        );
+        this.startBackgroundResetsRefresh(staleResetProviders);
       }
     }
+
+    const primaryHostId = config?.primaryHostId ?? hosts[0]?.id ?? null;
+    const claudeResets = this.resetStore.getCached("claude-code");
+    const codexResets = this.resetStore.getCached("codex");
 
     const metaById = this.buildProviderMetaMap(rawProviders);
     const orderById = new Map(rawProviders.map((p, idx) => [p.id, idx]));
@@ -708,6 +777,30 @@ export class UsageStore {
               }
             : null);
 
+        const accountLabel =
+          resource.scope.kind === "shared"
+            ? cached?.value.usage.accountEmail ?? resource.label
+            : cached?.value.usage.accountEmail ?? null;
+
+        let resets: ResetCredit[] = [];
+        if (machine.kind === "host" && machine.id === primaryHostId) {
+          if (resource.providerId === "claude-code" && claudeResets) {
+            const emailMatches =
+              !claudeResets.email ||
+              !accountLabel ||
+              claudeResets.email.toLowerCase() === accountLabel.toLowerCase();
+            if (emailMatches) resets = claudeResets.resets;
+          } else if (resource.providerId === "codex" && codexResets) {
+            const emailMatches =
+              !codexResets.email ||
+              !accountLabel ||
+              codexResets.email.toLowerCase() === accountLabel.toLowerCase();
+            if (emailMatches) resets = codexResets.resets;
+          } else if (isAntigravityProvider(resource.providerId)) {
+            resets = this.antigravityResets;
+          }
+        }
+
         const entry: ProviderEntry = {
           id: `${source.pluginId}:${resource.id}`,
           providerId: resource.providerId,
@@ -715,10 +808,7 @@ export class UsageStore {
           logoUrl: meta?.logoUrl ?? null,
           icon: meta?.icon ?? null,
           iconTint: meta?.iconTint ?? null,
-          accountLabel:
-            resource.scope.kind === "shared"
-              ? cached?.value.usage.accountEmail ?? resource.label
-              : cached?.value.usage.accountEmail ?? null,
+          accountLabel,
           signInHint:
             resource.scope.kind === "shared"
               ? "Sign in to this account in the source plugin’s settings, then reload usage."
@@ -732,22 +822,25 @@ export class UsageStore {
           observedAt: cached?.value.observedAt ?? null,
           refreshError: cached?.value.usage && err ? err : null,
           usage,
+          resets,
         };
 
         machine.providers.push(entry);
       }
 
-      machine.providers.sort(
-        (a, b) =>
-          (orderById.get(a.providerId) ?? Number.MAX_SAFE_INTEGER) -
-          (orderById.get(b.providerId) ?? Number.MAX_SAFE_INTEGER),
+      machine.providers = sortByProviderOrder(
+        machine.providers,
+        (entry) => entry.providerId,
+        prefs.providerOrder,
+        orderById,
       );
     }
 
-    const knownProviders = Array.from(knownMap.values()).sort(
-      (a, b) =>
-        (orderById.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
-        (orderById.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+    const knownProviders = sortByProviderOrder(
+      Array.from(knownMap.values()),
+      (provider) => provider.id,
+      prefs.providerOrder,
+      orderById,
     );
 
     return {
