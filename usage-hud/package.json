@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-usage-hud",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Antigravity 5h/7d quotas, drag-to-reorder provider visibility controls, banked limit reset tracking and confirmed redemption, and a live 5-hour limit pill in the composer.",
   "type": "module",
   "license": "MIT",

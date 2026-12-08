@@ -6,6 +6,7 @@ import {
   selectComposerWindow,
 } from "./antigravity";
 import {
+  resetCreditSchema,
   usageFetchMethod,
   usageListMethod,
   usageMeasurementSchema,
@@ -24,12 +25,13 @@ import {
   type UsageWindow,
 } from "./contract";
 import { sortByProviderOrder } from "./provider-order";
-import { ResetStore } from "./resets";
+import { ResetStore, type ProviderResetsSnapshot } from "./resets";
 
 const CACHE_TTL_MS = 2 * 60_000;
 const RPC_TIMEOUT_MS = 35_000;
 const LOCAL_ANTIGRAVITY_RESOURCE_ID = "antigravity:local";
 const CACHE_KV_KEY = "usage-cache.v1";
+const RESETS_CACHE_KV_KEY = "resets-cache.v1";
 
 const PLAN_LABELS: Record<string, string> = {
   free: "Free",
@@ -53,6 +55,13 @@ const KIND_LABELS: Record<UsageWindow["kind"], string> = {
 };
 
 const persistedCacheSchema = z.record(z.string(), usageMeasurementSchema);
+const persistedResetsCacheSchema = z.record(
+  z.string(),
+  z.object({
+    email: z.string().nullable(),
+    resets: z.array(resetCreditSchema),
+  }),
+);
 
 const projectAccountWindowSchema = z.object({
   kind: z.enum(["five-hour", "daily", "weekly", "custom"]).optional(),
@@ -187,7 +196,7 @@ export class UsageStore {
   private readonly cache = new Map<string, CachedMeasurement>();
   private readonly errors = new Map<string, string>();
   private readonly inFlight = new Map<string, InFlightFetch>();
-  private readonly resetStore = new ResetStore();
+  private readonly resetStore: ResetStore;
   private antigravityResets: ResetCredit[] = [];
   private cacheHydrated = false;
   private backgroundRefreshRunning = false;
@@ -200,9 +209,15 @@ export class UsageStore {
   ) {
     this.bb = bb;
     this.getPreferences = getPreferences;
+    this.resetStore = new ResetStore(fetch, () => {
+      this.schedulePersist();
+      this.bb.rpc.experimental_invalidate(["dashboard"]);
+      this.bb.realtime.publish("usage-changed", {});
+    });
   }
 
   dispose(): void {
+    this.resetStore.dispose();
     if (this.persistTimer !== null) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
@@ -213,7 +228,6 @@ export class UsageStore {
     for (const entry of this.cache.values()) {
       entry.loadedAt = 0;
     }
-    this.resetStore.invalidate();
   }
 
   private resourceKey(pluginId: string, resourceId: string): string {
@@ -224,15 +238,39 @@ export class UsageStore {
     if (this.cacheHydrated) return;
     this.cacheHydrated = true;
     try {
-      const raw = await this.bb.storage.kv.get<unknown>(CACHE_KV_KEY);
-      if (!raw) return;
-      const parsed = persistedCacheSchema.safeParse(raw);
-      if (!parsed.success) return;
-      for (const [key, value] of Object.entries(parsed.data)) {
-        if (!this.cache.has(key)) {
-          // Mark hydrated entries stale (`loadedAt: 0`) so they display
-          // immediately while a background refresh fetches fresh numbers.
-          this.cache.set(key, { value: normalizeMeasurement(value), loadedAt: 0 });
+      const [rawUsage, rawResets] = await Promise.all([
+        this.bb.storage.kv.get<unknown>(CACHE_KV_KEY),
+        this.bb.storage.kv.get<unknown>(RESETS_CACHE_KV_KEY),
+      ]);
+      if (rawUsage) {
+        const parsed = persistedCacheSchema.safeParse(rawUsage);
+        if (parsed.success) {
+          for (const [key, value] of Object.entries(parsed.data)) {
+            if (!this.cache.has(key)) {
+              // Mark hydrated entries stale (`loadedAt: 0`) so they display
+              // immediately while a background refresh fetches fresh numbers.
+              this.cache.set(key, {
+                value: normalizeMeasurement(value),
+                loadedAt: 0,
+              });
+            }
+          }
+        }
+      }
+      if (rawResets) {
+        const parsedResets = persistedResetsCacheSchema.safeParse(rawResets);
+        if (parsedResets.success) {
+          const toHydrate: Record<string, ProviderResetsSnapshot> = {};
+          for (const [providerId, snap] of Object.entries(parsedResets.data)) {
+            if (providerId === "acp-antigravity") {
+              if (this.antigravityResets.length === 0) {
+                this.antigravityResets = snap.resets;
+              }
+            } else {
+              toHydrate[providerId] = snap;
+            }
+          }
+          this.resetStore.hydrate(toHydrate);
         }
       }
     } catch {
@@ -250,7 +288,19 @@ export class UsageStore {
           snapshot[key] = entry.value;
         }
       }
+      const resetsSnapshot: Record<string, ProviderResetsSnapshot> = {
+        ...this.resetStore.exportSnapshots(),
+        ...(this.antigravityResets.length > 0
+          ? {
+              "acp-antigravity": {
+                email: null,
+                resets: this.antigravityResets,
+              },
+            }
+          : {}),
+      };
       this.bb.storage.kv.set(CACHE_KV_KEY, snapshot).catch(() => {});
+      this.bb.storage.kv.set(RESETS_CACHE_KV_KEY, resetsSnapshot).catch(() => {});
     }, 500);
   }
 
@@ -426,6 +476,7 @@ export class UsageStore {
 
   private startBackgroundRefresh(
     items: Array<{ source: SourceInventory; resource: UsageResource }>,
+    afterResetProviders: string[] = [],
   ): void {
     if (items.length === 0 || this.backgroundRefreshRunning) return;
     this.backgroundRefreshRunning = true;
@@ -435,6 +486,9 @@ export class UsageStore {
         this.backgroundRefreshRunning = false;
         this.bb.rpc.experimental_invalidate(["dashboard"]);
         this.bb.realtime.publish("usage-changed", {});
+        if (afterResetProviders.length > 0) {
+          this.startBackgroundResetsRefresh(afterResetProviders);
+        }
       });
   }
 
@@ -627,12 +681,14 @@ export class UsageStore {
     );
 
     if (force) {
-      await Promise.all([
-        this.fetchItems(eligible, true),
-        ...resetEligibleProviders.map((id) =>
+      // Fetch usage windows first, then resets so Claude's `/api/oauth/usage`
+      // is not hit concurrently by BB's provider plugin and Usage HUD.
+      await this.fetchItems(eligible, true);
+      await Promise.all(
+        resetEligibleProviders.map((id) =>
           this.resetStore.getProviderResets(id, true).catch(() => null),
         ),
-      ]);
+      );
     } else {
       // Stale-while-revalidate: never block callers when we already have a
       // cached value. Only await cold-start entries that have never been read.
@@ -650,18 +706,22 @@ export class UsageStore {
       }
 
       if (uncached.length > 0 && stale.length === 0 && this.cache.size === 0) {
-        await Promise.all([
-          this.fetchItems(uncached, false),
-          ...resetEligibleProviders.map((id) =>
+        await this.fetchItems(uncached, false);
+        await Promise.all(
+          resetEligibleProviders.map((id) =>
             this.resetStore.getProviderResets(id, false).catch(() => null),
           ),
-        ]);
+        );
       } else {
-        this.startBackgroundRefresh([...uncached, ...stale]);
+        const toRefresh = [...uncached, ...stale];
         const staleResetProviders = resetEligibleProviders.filter((id) =>
           this.resetStore.needsRefresh(id, now),
         );
-        this.startBackgroundResetsRefresh(staleResetProviders);
+        if (toRefresh.length > 0) {
+          this.startBackgroundRefresh(toRefresh, staleResetProviders);
+        } else {
+          this.startBackgroundResetsRefresh(staleResetProviders);
+        }
       }
     }
 
