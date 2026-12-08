@@ -7,45 +7,13 @@ import {
   usageSourceRpcContract,
   type UsageHudPreferences,
 } from "./src/contract";
+import {
+  parseProviderIdList,
+  serializeProviderIdList,
+} from "./src/provider-order";
 import { UsageStore } from "./src/usage-store";
 
 export { usageHudRpcContract, usageSourceRpcContract } from "./src/contract";
-
-function parseHiddenProviders(raw: string): string[] {
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  if (trimmed.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) {
-        return Array.from(
-          new Set(
-            parsed
-              .filter((v): v is string => typeof v === "string")
-              .map((v) => v.trim())
-              .filter(Boolean),
-          ),
-        );
-      }
-    } catch {
-      // fall through to comma-separated parse
-    }
-  }
-  return Array.from(
-    new Set(
-      trimmed
-        .split(",")
-        .map((v) => v.trim())
-        .filter(Boolean),
-    ),
-  );
-}
-
-function serializeHiddenProviders(ids: string[]): string {
-  return Array.from(new Set(ids.map((v) => v.trim()).filter(Boolean))).join(
-    ",",
-  );
-}
 
 export default async function usageHudPlugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
@@ -54,6 +22,14 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
       label: "Hidden providers",
       description:
         "Comma-separated provider IDs hidden from the sidebar usage card and composer pill (for example: codex).",
+      default: "",
+      experimental_schema: z.string().max(1024),
+    },
+    providerOrder: {
+      type: "string",
+      label: "Provider display order",
+      description:
+        "Comma-separated provider IDs controlling tab and section order in Usage HUD.",
       default: "",
       experimental_schema: z.string().max(1024),
     },
@@ -83,7 +59,8 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
   const getPreferences = async (): Promise<UsageHudPreferences> => {
     const raw = await settings.get();
     return {
-      hiddenProviders: parseHiddenProviders(raw.hiddenProviders),
+      hiddenProviders: parseProviderIdList(raw.hiddenProviders),
+      providerOrder: parseProviderIdList(raw.providerOrder),
       showComposerPill: raw.showComposerPill,
       showResetInPill: raw.showResetInPill,
       enableAntigravitySource: raw.enableAntigravitySource,
@@ -115,14 +92,18 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
     updatePreferences: async (patch) => {
       const updates: Partial<{
         hiddenProviders: string;
+        providerOrder: string;
         showComposerPill: boolean;
         showResetInPill: boolean;
         enableAntigravitySource: boolean;
       }> = {};
       if (patch.hiddenProviders !== undefined) {
-        updates.hiddenProviders = serializeHiddenProviders(
+        updates.hiddenProviders = serializeProviderIdList(
           patch.hiddenProviders,
         );
+      }
+      if (patch.providerOrder !== undefined) {
+        updates.providerOrder = serializeProviderIdList(patch.providerOrder);
       }
       if (patch.showComposerPill !== undefined) {
         updates.showComposerPill = patch.showComposerPill;
@@ -136,11 +117,18 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
       if (Object.keys(updates).length > 0) {
         await settings.experimental_set(updates);
       }
-      store.markAllStale();
+      const needsUsageRefresh =
+        patch.enableAntigravitySource !== undefined ||
+        patch.hiddenProviders !== undefined;
+      if (needsUsageRefresh) {
+        store.markAllStale();
+      }
       bb.rpc.experimental_invalidate(["dashboard"]);
       bb.realtime.publish("usage-changed", {});
       return getPreferences();
     },
+    redeemReset: async ({ providerId, resetId }) =>
+      store.redeemReset(providerId, resetId),
   });
 
   settings.onChange(() => {
@@ -177,6 +165,11 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
         summary: "Show a previously hidden provider in Usage HUD",
         usage: "bb usage-hud show <providerId>",
       },
+      {
+        name: "order",
+        summary: "Set custom provider display order (or 'reset' to clear)",
+        usage: "bb usage-hud order <id1,id2,...|reset>",
+      },
     ],
     run: async (argv) => {
       const sub = argv[0] ?? "status";
@@ -191,7 +184,7 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
         const prefs = await getPreferences();
         const next = Array.from(new Set([...prefs.hiddenProviders, id]));
         await settings.experimental_set({
-          hiddenProviders: serializeHiddenProviders(next),
+          hiddenProviders: serializeProviderIdList(next),
         });
         return { exitCode: 0, stdout: `Hidden providers: ${next.join(", ")}\n` };
       }
@@ -207,7 +200,7 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
         const prefs = await getPreferences();
         const next = prefs.hiddenProviders.filter((p) => p !== id);
         await settings.experimental_set({
-          hiddenProviders: serializeHiddenProviders(next),
+          hiddenProviders: serializeProviderIdList(next),
         });
         return {
           exitCode: 0,
@@ -218,10 +211,35 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
         };
       }
 
+      if (sub === "order") {
+        const arg = argv.slice(1).join(",").trim();
+        if (!arg) {
+          const prefs = await getPreferences();
+          return {
+            exitCode: 0,
+            stdout:
+              prefs.providerOrder.length > 0
+                ? `Provider order: ${prefs.providerOrder.join(", ")}\n`
+                : "Provider order: default\n",
+          };
+        }
+        const next = arg === "reset" ? [] : parseProviderIdList(arg);
+        await settings.experimental_set({
+          providerOrder: serializeProviderIdList(next),
+        });
+        return {
+          exitCode: 0,
+          stdout:
+            next.length > 0
+              ? `Provider order: ${next.join(", ")}\n`
+              : "Provider order reset to default.\n",
+        };
+      }
+
       if (sub !== "status" && !sub.startsWith("-")) {
         return {
           exitCode: 1,
-          stderr: `Unknown subcommand: ${sub}\nUsage: bb usage-hud [status|hide <providerId>|show <providerId>]\n`,
+          stderr: `Unknown subcommand: ${sub}\nUsage: bb usage-hud [status|hide <providerId>|show <providerId>|order <ids|reset>]\n`,
         };
       }
 
@@ -261,7 +279,20 @@ export default async function usageHudPlugin(bb: BbPluginApi) {
               `    ${w.label}: ${Math.round(w.usedPercent)}%${w.resetsAt ? ` (resets ${w.resetsAt})` : ""}`,
             );
           }
+          for (const r of p.resets) {
+            const countPrefix = r.remainingCount > 1 ? `${r.remainingCount}x ` : "";
+            const exp = r.expiresAt ? ` · exp ${r.expiresAt.slice(0, 10)}` : "";
+            const status = r.usableNow
+              ? "usable"
+              : r.unavailableReason ?? "unavailable";
+            lines.push(`    Reset: ${countPrefix}${r.label}${exp} [${status}]`);
+          }
         }
+      }
+      if (data.preferences.providerOrder.length > 0) {
+        lines.push(
+          `Provider order: ${data.preferences.providerOrder.join(", ")}`,
+        );
       }
       if (data.preferences.hiddenProviders.length > 0) {
         lines.push(

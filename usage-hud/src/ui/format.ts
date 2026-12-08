@@ -125,3 +125,43 @@ export function formatShortPillPrefix(w: UsageWindow): string {
 export function formatPercent(usedPercent: number): string {
   return `${Math.max(0, Math.round(usedPercent))}%`;
 }
+
+const EXPIRING_SOON_MS = 72 * 60 * 60_000;
+
+export function isExpiringSoon(
+  expiresAt: string | null,
+  nowMs = Date.now(),
+): boolean {
+  if (!expiresAt) return false;
+  const target = Date.parse(expiresAt);
+  if (!Number.isFinite(target)) return false;
+  const diff = target - nowMs;
+  return diff > 0 && diff <= EXPIRING_SOON_MS;
+}
+
+/**
+ * Compact expiration date for sidebar reset rows (`Dec 10`, `Mar 9`).
+ */
+export function formatResetExpiry(expiresAt: string | null): string | null {
+  if (!expiresAt) return null;
+  const target = new Date(expiresAt);
+  if (Number.isNaN(target.getTime())) return null;
+  return target.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+/**
+ * Full expiration date for confirmation dialogs and tooltips (`Dec 10, 2026`).
+ */
+export function formatResetExpiryLong(expiresAt: string | null): string | null {
+  if (!expiresAt) return null;
+  const target = new Date(expiresAt);
+  if (Number.isNaN(target.getTime())) return null;
+  return target.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}

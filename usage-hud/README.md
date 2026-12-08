@@ -1,26 +1,34 @@
 # Usage HUD
 
-Antigravity 5-hour and weekly quotas, per-provider visibility controls in the
-sidebar usage card, and a live 5-hour limit pill right inside the thread
-composer.
+Antigravity 5-hour and weekly quotas, drag-to-reorder provider visibility
+controls, banked limit reset tracking and confirmed redemption, and a live
+5-hour limit pill right inside the thread composer.
 
 ## What you get
 
 - **Local Antigravity quotas without Keychain access.** Collects 5-hour and
   weekly windows for both **Gemini** and **Claude & GPT** model groups via
-  `agy usage --json` and publishes them over BB's standard `provider-usage.v1`
-  contract so `bb settings usage` and other usage consumers see them too.
-- **Filterable sidebar usage card.** Toggle any provider (for example Codex) on
-  or off directly from the filter popover in the card header or from plugin
-  settings.
-- **Live 5-hour limit pill in the composer.** Shows a compact radial quota ring,
-  percentage used, and reset countdown next to the composer controls for the
-  active thread's provider and model:
+  `agy usage --json` (including banked resets when present) and publishes them
+  over BB's standard `provider-usage.v1` contract so `bb settings usage` and
+  other usage consumers see them too.
+- **Filterable and reorderable sidebar usage card.** Drag providers by the left
+  handle in the **Visible providers** popover (or Settings) to set their tab
+  and card order, and toggle any provider on or off in one click.
+- **Limit reset credits with confirmation dialog.** Displays available reset
+  passes, remaining counts, and expiry dates for **Claude Code** (Full, Fable,
+  5h, and weekly grants), **Codex** (banked monthly reset credits), and
+  **Antigravity** (read-only banked resets). Eligible Claude Code and Codex
+  resets can be redeemed directly from the HUD behind an explicit confirmation
+  alert dialog.
+- **Live 5-hour limit pill in the composer.** Shows a compact two-row indicator
+  with percentage used, micro progress bar, and reset countdown next to the
+  composer controls for the active thread's provider and model:
   - **Claude Code:** shows the 5-hour Claude window (automatically matching a
     project-specific login when **Project Accounts** is installed).
   - **Antigravity:** switches automatically between **Gemini 5h** and
     **Claude & GPT 5h** based on the selected model.
-  - Click the pill for a full breakdown of every window and a quick refresh.
+  - Click the pill for a 1-to-1 Usage HUD popover with every window, resets,
+    and a quick refresh.
 
 ## Install
 
@@ -36,6 +44,8 @@ bb plugin install .
 bb usage-hud status [--refresh] [--json]
 bb usage-hud hide codex
 bb usage-hud show codex
+bb usage-hud order claude-code,acp-antigravity,codex
+bb usage-hud order reset
 ```
 
 ## Releases

@@ -266,7 +266,7 @@
     {
       "id": "usage-hud",
       "displayName": "Usage HUD",
-      "description": "Antigravity 5h/7d quotas, per-provider visibility controls in the sidebar usage card, and a live 5-hour limit pill in the thread composer.",
+      "description": "Antigravity 5h/7d quotas, drag-to-reorder provider visibility controls, banked limit reset tracking and confirmed redemption, and a live 5-hour limit pill in the composer.",
       "icon": "ChartColumn",
       "tags": [
         "usage",
@@ -283,7 +283,7 @@
       },
       "category": "token-usage-and-limits",
       "screenshots": [],
-      "overview": "## What you get\n\n- **Antigravity 5h & 7d quotas.** Reads Gemini and Claude & GPT five-hour and\n  weekly windows through `agy usage --json` without accessing macOS Keychain,\n  and publishes them over BB's `provider-usage.v1` contract.\n- **Per-provider visibility filter.** Hide providers you do not use (such as\n  Codex) in one click from the filter menu in the sidebar usage card or in\n  plugin settings.\n- **Contextual 5-hour limit pill in the composer.** A compact quota ring and\n  countdown right inside the thread and new-thread composer that adapts to your\n  active provider and model (Claude Code 5h, Antigravity Gemini 5h, or\n  Antigravity Claude & GPT 5h). Click it to inspect all windows or refresh.\n- **CLI support.** Inspect quotas or toggle hidden providers from the terminal\n  with `bb usage-hud status`, `bb usage-hud hide <id>`, and\n  `bb usage-hud show <id>`.\n\n## Requirements\n\n- BB 0.51 or newer.\n- A signed-in `agy` CLI on the primary host for Antigravity quotas. Other\n  providers are discovered automatically from any installed `provider-usage.v1`\n  plugin.\n",
+      "overview": "## What you get\n\n- **Antigravity 5h & 7d quotas.** Reads Gemini and Claude & GPT five-hour and\n  weekly windows (plus banked resets when present) through `agy usage --json`\n  without accessing macOS Keychain, and publishes them over BB's\n  `provider-usage.v1` contract.\n- **Drag-to-reorder visibility filter.** Reorder providers by dragging their\n  left grip handle in the **Visible providers** popover or in plugin settings,\n  and hide providers you do not use in one click.\n- **Banked limit resets with confirmation.** Shows remaining reset credits and\n  expiration dates for Claude Code (Full, Fable, 5h, and weekly), Codex\n  (monthly rate-limit resets), and Antigravity (display-only). Claude Code and\n  Codex resets include a **Reset** action guarded by a confirmation alert\n  dialog so credits cannot be consumed by accident.\n- **Contextual 5-hour limit pill in the composer.** A compact two-row indicator\n  and countdown right inside the thread and new-thread composer that adapts to\n  your active provider and model (Claude Code 5h, Antigravity Gemini 5h, or\n  Antigravity Claude & GPT 5h). Click it to open the full Usage HUD popover.\n- **CLI support.** Inspect quotas and resets, reorder providers, or toggle\n  hidden providers with `bb usage-hud status`, `bb usage-hud order <ids|reset>`,\n  `bb usage-hud hide <id>`, and `bb usage-hud show <id>`.\n\n## Requirements\n\n- BB 0.51 or newer.\n- A signed-in `agy` CLI on the primary host for Antigravity quotas. Other\n  providers are discovered automatically from any installed `provider-usage.v1`\n  plugin.\n",
       "source": {
         "git": {
           "url": "https://github.com/Navipro70/bb-plugins.git",

@@ -3,56 +3,32 @@ import {
   experimental_Icon as Icon,
   experimental_ProviderIcon as ProviderIcon,
 } from "@get-bb/plugin-sdk/app";
+import type { ProviderEntry, ResetCredit } from "../contract";
 import { cn } from "@/lib/utils";
 import {
   barToneClass,
   filterActiveWindows,
   formatLongCountdown,
   formatPercent,
+  formatResetExpiryLong,
   getTone,
+  isExpiringSoon,
   textToneClass,
 } from "./format";
+import { ProviderDragList } from "./ProviderDragList";
+import {
+  ResetConfirmDialog,
+  type PendingResetAction,
+} from "./ResetConfirmDialog";
 import { useDashboardStore } from "./usage-client-store";
 
-function ToggleSwitch({
-  checked,
-  disabled,
-  label,
-  onChange,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  label: string;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={cn(
-        "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
-        checked ? "bg-primary" : "bg-muted-foreground/30",
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "pointer-events-none block size-4 rounded-full bg-background shadow-sm transition-transform",
-          checked ? "translate-x-4.5" : "translate-x-0.5",
-        )}
-      />
-    </button>
-  );
-}
-
 export function SettingsPanel() {
-  const { data, isRefreshing, refresh, updatePreferences } =
+  const { data, isRefreshing, refresh, updatePreferences, redeemReset } =
     useDashboardStore();
   const [saving, setSaving] = useState(false);
+  const [pendingReset, setPendingReset] = useState<PendingResetAction | null>(
+    null,
+  );
 
   const hiddenSet = useMemo(
     () => new Set(data?.preferences.hiddenProviders ?? []),
@@ -75,6 +51,25 @@ export function SettingsPanel() {
     [data, updatePreferences],
   );
 
+  const reorderProviders = useCallback(
+    async (orderedIds: string[]) => {
+      setSaving(true);
+      try {
+        await updatePreferences({ providerOrder: orderedIds });
+      } finally {
+        setSaving(false);
+      }
+    },
+    [updatePreferences],
+  );
+
+  const handleRequestRedeem = useCallback(
+    (entry: ProviderEntry, reset: ResetCredit) => {
+      setPendingReset({ entry, reset });
+    },
+    [],
+  );
+
   if (!data) {
     return (
       <p className="py-2 text-xs text-muted-foreground">Loading usage…</p>
@@ -88,11 +83,12 @@ export function SettingsPanel() {
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
             <h4 className="text-sm font-medium text-foreground">
-              Visible providers
+              Visible providers &amp; order
             </h4>
             <p className="text-xs text-muted-foreground">
-              Turn off providers you do not use to hide them from the sidebar
-              card and composer 5-hour indicator.
+              Drag providers to set their display order, or turn off providers
+              you do not use to hide them from the sidebar card and composer
+              indicator.
             </p>
           </div>
           <button
@@ -109,53 +105,20 @@ export function SettingsPanel() {
           </button>
         </div>
 
-        <div className="divide-y divide-border">
-          {data.knownProviders.length === 0 ? (
-            <p className="px-4 py-3 text-xs text-muted-foreground">
-              No usage-reporting providers discovered yet.
-            </p>
-          ) : (
-            data.knownProviders.map((provider) => {
-              const visible = !hiddenSet.has(provider.id);
-              return (
-                <div
-                  key={provider.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <ProviderIcon
-                      providerKind="agent"
-                      provider={{
-                        id: provider.id,
-                        logoUrl: provider.logoUrl,
-                        icon: provider.icon,
-                        strings: provider.iconTint
-                          ? { iconTint: provider.iconTint }
-                          : undefined,
-                      }}
-                      fallback="Bot"
-                      className="size-4 shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-foreground">
-                        {provider.displayName}
-                      </p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {provider.id}
-                      </p>
-                    </div>
-                  </div>
-                  <ToggleSwitch
-                    checked={visible}
-                    disabled={saving}
-                    label={`Show ${provider.displayName}`}
-                    onChange={(next) => toggleProvider(provider.id, next)}
-                  />
-                </div>
-              );
-            })
-          )}
-        </div>
+        {data.knownProviders.length === 0 ? (
+          <p className="px-4 py-3 text-xs text-muted-foreground">
+            No usage-reporting providers discovered yet.
+          </p>
+        ) : (
+          <ProviderDragList
+            providers={data.knownProviders}
+            hiddenSet={hiddenSet}
+            disabled={saving}
+            variant="settings"
+            onToggleVisibility={toggleProvider}
+            onReorder={reorderProviders}
+          />
+        )}
       </div>
 
       {/* Live quotas preview */}
@@ -268,6 +231,84 @@ export function SettingsPanel() {
                               : "No active usage limits reported."}
                         </p>
                       )}
+                      {(entry.resets ?? []).length > 0 ? (
+                        <div className="space-y-1.5 pl-6 pt-1">
+                          <p className="text-[11px] font-medium text-muted-foreground">
+                            Available limit resets
+                          </p>
+                          {(entry.resets ?? []).map((reset) => {
+                            const expiryLong = formatResetExpiryLong(
+                              reset.expiresAt,
+                            );
+                            const expiringSoon = isExpiringSoon(reset.expiresAt);
+                            const actionable =
+                              reset.canRedeem && reset.usableNow;
+                            return (
+                              <div
+                                key={reset.id}
+                                className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/25 px-2.5 py-2"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <span className="font-medium text-foreground">
+                                      {reset.label}
+                                    </span>
+                                    <span className="rounded bg-muted px-1.5 py-0.25 text-[10px] font-medium tabular-nums text-foreground">
+                                      {reset.remainingCount} left
+                                    </span>
+                                    {expiryLong ? (
+                                      <span
+                                        className={cn(
+                                          "text-[11px] tabular-nums",
+                                          expiringSoon
+                                            ? "font-medium text-amber-500"
+                                            : "text-muted-foreground",
+                                        )}
+                                      >
+                                        Expires {expiryLong}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  {reset.description ? (
+                                    <p className="truncate text-[11px] text-muted-foreground">
+                                      {reset.description}
+                                    </p>
+                                  ) : null}
+                                </div>
+                                {reset.canRedeem ? (
+                                  <button
+                                    type="button"
+                                    disabled={!actionable}
+                                    onClick={() =>
+                                      handleRequestRedeem(entry, reset)
+                                    }
+                                    title={
+                                      actionable
+                                        ? `Use ${reset.label} (confirmation required)`
+                                        : reset.unavailableReason ??
+                                          "Unavailable right now"
+                                    }
+                                    className={cn(
+                                      "shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                                      actionable
+                                        ? "uh-reset-btn cursor-pointer border-border bg-background text-foreground"
+                                        : "cursor-not-allowed border-border/60 text-muted-foreground/60",
+                                    )}
+                                  >
+                                    {actionable
+                                      ? "Use reset"
+                                      : reset.unavailableReason ?? "Unavailable"}
+                                  </button>
+                                ) : (
+                                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                                    {reset.unavailableReason ?? "Banked"}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -276,6 +317,12 @@ export function SettingsPanel() {
           );
         })}
       </div>
+
+      <ResetConfirmDialog
+        pending={pendingReset}
+        onClose={() => setPendingReset(null)}
+        onConfirm={redeemReset}
+      />
     </div>
   );
 }

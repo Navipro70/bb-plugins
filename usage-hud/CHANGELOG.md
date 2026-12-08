@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.2
+
+- Add drag-and-drop handles (and keyboard arrow reordering) to the **Visible
+  providers** filter popover and Settings list so you can control provider tab
+  and section order, persisted via the `providerOrder` setting and
+  `bb usage-hud order <ids|reset>`.
+- Display available usage limit reset credits per provider across Claude Code
+  (Full, Fable, 5h, and weekly `cedar_ember` grants), Codex (banked monthly
+  rate-limit reset credits), and Antigravity (`banked_resets` from
+  `agy usage --json`).
+- Add one-click **Reset** actions for Claude Code and Codex credits guarded by
+  a confirmation alert dialog showing which windows will be cleared, remaining
+  count, and expiration date before any credit is consumed.
+
 ## 0.1.1
 
 - Replace the wide ring pill in the composer with a compact two-row indicator
