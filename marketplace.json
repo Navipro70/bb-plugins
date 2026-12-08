@@ -310,14 +310,16 @@
     },
     {
       "id": "fallback-editor",
-      "displayName": "Fallback Editor",
-      "description": "Edit any UTF-8 text file that falls through to BB's read-only preview — dotfiles like .env, .env.local, Dockerfile, Makefile, and extensionless scripts.",
-      "icon": "FilePen",
+      "displayName": "Code Editor",
+      "description": "Edit code and config files right in BB, VS Code style: always editable, Cmd/Ctrl+S saves, and the project's own formatter and linter (prettier, biome, eslint, ruff, gofmt, …) run on save. Works in panel tabs, inline previews, and dotfiles like .env.",
+      "icon": "FileCode",
       "tags": [
         "editor",
+        "format-on-save",
+        "prettier",
+        "eslint",
         "dotenv",
-        "files",
-        "preview"
+        "files"
       ],
       "author": {
         "name": "Navipro70",
@@ -328,7 +330,7 @@
       "screenshots": [
         "./screenshots/fallback-editor/editor.png"
       ],
-      "overview": "## What you get\n\nEdit any UTF-8 text file that falls through to BB's read-only preview —\ndotfiles like `.env`, `.env.local`, and `.zshrc`, extensionless files like\n`Dockerfile` and `Makefile`, shell scripts without an extension, and text files\noutside the thread's workspace.\n\n- Files already claimed by BB's built-in **File Editor** (`monaco-editor`) keep\n  opening in Monaco untouched.\n- Any other live UTF-8 file up to 8 MB gets an **Edit** button in the preview\n  bar, `Cmd/Ctrl+S` saving, `Reload`, and compare-and-swap conflict detection\n  (`Keep disk version` / `Save my edits` / `Undo`) so agent edits are never\n  overwritten silently.\n- Binary files (video, audio, images, PDFs), git-ref snapshots, and synthetic\n  snippets stay read-only automatically.\n\n## How it works\n\nThe plugin registers an `experimental_sourceCodeRenderer`. When BB's read-only\nfile preview renders text, the plugin checks on the host via `bb.sdk.files`\nwhether that path exists on disk as UTF-8 and matches the previewed SHA-256.\nOnly matching live files show the **Edit** control; everything else delegates\nstraight to BB's native `<Original />` renderer.\n",
+      "overview": "## What you get\n\nA code editor that works the way VS Code does, everywhere BB shows a text file:\nthe file is always editable, `Cmd/Ctrl+S` saves it, and the project's own\nformatter and linter run on save.\n\n- **One editor everywhere.** Panel tabs for code and config files, inline\n  previews (such as File Explorer's), and files BB's built-in editor never\n  claims — `.env`, `.env.local`, `.zshrc`, `Dockerfile`, `Makefile`,\n  extensionless scripts, files outside the workspace. No Edit button.\n- **Format on save with the project's tools.** Biome, dprint or Prettier for\n  JS/TS/CSS/JSON/Markdown/YAML/HTML; ESLint `--fix` after it; ruff (or black)\n  for Python; gofmt, rustfmt, swiftformat, shfmt, stylua, clang-format and\n  `terraform fmt`. A tool runs only when the project has it (its config file or\n  its binary in `node_modules/.bin` / `.venv`), so nothing changes in repos\n  that don't use one. Files no formatter covers follow `.editorconfig`\n  (trailing whitespace, final newline). `Shift+Alt+F` formats without saving.\n- **Lint problems in the gutter.** What ESLint leaves after `--fix` shows as\n  markers with hover messages.\n- **Safe with agents.** A clean buffer follows edits made on disk; a dirty one\n  gets a \"changed on disk\" notice instead of a silent overwrite, and every\n  save is compare-and-swap.\n- Search (`Cmd+F`), multiple cursors, folding, bracket matching and syntax\n  highlighting in BB's current code theme, for ~80 languages.\n\nDiffs, git snapshots and binary files stay on BB's own read-only view.\nBB's built-in **File Editor** (Monaco) stays available under **Open with**.\n\n## Settings\n\n`bb plugin config fallback-editor`:\n\n- **Format on save** (on) — run the project's formatter before writing.\n- **Apply linter fixes on save** (on) — run ESLint / Biome check / ruff check\n  autofix and show the problems left.\n",
       "source": {
         "git": {
           "url": "https://github.com/Navipro70/bb-plugins.git",

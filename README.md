@@ -105,14 +105,14 @@ and model.
 
 <img src="./screenshots/usage-hud/composer-pill.png" width="560" alt="Live 5-hour quota pill inside the BB composer" />
 
-### [Fallback Editor](./fallback-editor)
+### [Code Editor](./fallback-editor) (`fallback-editor`)
 
-Edit any UTF-8 text file that falls through to BB's read-only preview —
-dotfiles like `.env`, `.env.local`, and `.zshrc`, extensionless files like
-`Dockerfile` and `Makefile`, and host files outside the workspace — with
-`Cmd/Ctrl+S` save and compare-and-swap conflict protection.
+Edit every text file in BB the VS Code way — no Edit button, `Cmd/Ctrl+S`
+saves — in panel tabs, inline previews, and dotfiles like `.env`. On save it
+runs the project's own formatter and linter (Prettier, Biome, ESLint `--fix`,
+ruff, gofmt, rustfmt, …) and shows lint problems in the gutter.
 
-<img src="./screenshots/fallback-editor/editor.png" width="520" alt="Fallback Editor editing a .env file in BB's right panel" />
+<img src="./screenshots/fallback-editor/editor.png" width="560" alt="Code Editor: a JS file saved with prettier and eslint, an ESLint warning in the gutter" />
 
 ## Layout
 
