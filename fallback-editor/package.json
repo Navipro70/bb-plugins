@@ -1,0 +1,62 @@
+{
+  "name": "bb-plugin-fallback-editor",
+  "version": "0.1.0",
+  "description": "Edit any UTF-8 text file that falls through to BB's read-only preview — dotfiles like .env, .env.local, Dockerfile, Makefile, and extensionless scripts.",
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Navipro70",
+    "url": "https://github.com/Navipro70"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Navipro70/bb-plugins.git",
+    "directory": "fallback-editor"
+  },
+  "bugs": {
+    "url": "https://github.com/Navipro70/bb-plugins/issues"
+  },
+  "homepage": "https://github.com/Navipro70/bb-plugins/tree/main/fallback-editor#readme",
+  "keywords": [
+    "bb-plugin",
+    "editor",
+    "dotenv",
+    "files"
+  ],
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "Fallback Editor",
+    "description": "Edit any UTF-8 text file that falls through to BB's read-only preview — dotfiles like .env, .env.local, Dockerfile, Makefile, and extensionless scripts.",
+    "branding": {
+      "icon": "FilePen"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "thread-content"
+  },
+  "scripts": {
+    "build": "bb plugin build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^12.0.0",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.12"
+  }
+}
