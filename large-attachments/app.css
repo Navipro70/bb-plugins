@@ -1,0 +1,15 @@
+.la-status {
+  margin: 0 0 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  background: var(--muted, transparent);
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.la-status--error {
+  color: var(--destructive, #dc2626);
+}

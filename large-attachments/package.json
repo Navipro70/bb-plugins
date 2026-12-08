@@ -1,0 +1,53 @@
+{
+  "name": "bb-plugin-large-attachments",
+  "version": "0.1.0",
+  "description": "Attach files over BB's 35 MB limit: they are saved on the BB machine and the composer gets a link to the file instead.",
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Navipro70",
+    "url": "https://github.com/Navipro70"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Navipro70/bb-plugins.git",
+    "directory": "large-attachments"
+  },
+  "bugs": {
+    "url": "https://github.com/Navipro70/bb-plugins/issues"
+  },
+  "homepage": "https://github.com/Navipro70/bb-plugins/tree/main/large-attachments#readme",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "Large Attachments",
+    "description": "Attach files over BB's 35 MB limit: they are saved on the BB machine and the composer gets a link to the file instead.",
+    "branding": {
+      "icon": "Paperclip"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "scripts": {
+    "build": "bb plugin build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^12.0.0",
+    "hono": "^4.11.9",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.12"
+  }
+}

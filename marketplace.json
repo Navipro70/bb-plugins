@@ -40,7 +40,8 @@
         "mcp-sync",
         "background-tray",
         "usage-hud",
-        "fallback-editor"
+        "fallback-editor",
+        "large-attachments"
       ]
     }
   ],
@@ -336,6 +337,33 @@
           "url": "https://github.com/Navipro70/bb-plugins.git",
           "ref": "main",
           "subdir": "fallback-editor"
+        }
+      }
+    },
+    {
+      "id": "large-attachments",
+      "displayName": "Large Attachments",
+      "description": "Attach files over BB's 35 MB limit: they are saved on the BB machine and the composer gets a link to the file instead.",
+      "icon": "Paperclip",
+      "tags": [
+        "attachments",
+        "video",
+        "upload",
+        "files"
+      ],
+      "author": {
+        "name": "Navipro70",
+        "github": "Navipro70",
+        "url": "https://github.com/Navipro70"
+      },
+      "category": "thread-content",
+      "screenshots": [],
+      "overview": "## What you get\n\nAttach files over BB's 35 MB limit: long screen recordings, reels, archives,\ndatasets. Drag, paste, or pick one in the composer and, instead of \"over the\n35MB attachment limit\", the composer gets a link to it. The agent receives\nthe file's absolute path (ACP agents such as Antigravity get a `file://`\nresource link) and reads it from disk, so a model that reads video natively\nsees the whole file.\n\nSmaller files in the same drop or paste still upload to BB as before.\n\n## Where the files go\n\nEach large file is copied to the BB machine under\n`~/.bb/plugin-data/large-attachments/files/<day>/`. Day folders older than\n30 days are removed every 6 hours. `bb large-attachments status` shows the\nfolder and its size; `bb large-attachments clean` removes old folders now.\n\n## Requirements\n\nThe thread must run on the BB server's own machine, where the copy lives.\nNothing leaves that machine.\n",
+      "source": {
+        "git": {
+          "url": "https://github.com/Navipro70/bb-plugins.git",
+          "ref": "main",
+          "subdir": "large-attachments"
         }
       }
     }
