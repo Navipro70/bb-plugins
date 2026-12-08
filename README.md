@@ -7,9 +7,7 @@ plus the marketplace catalog that serves them.
 
 ```sh
 bb marketplace add git:https://github.com/Navipro70/bb-plugins.git@main
-bb plugin install serve-sim@navipro-plugins
 bb plugin install project-rail@navipro-plugins
-bb plugin install project-accounts@navipro-plugins
 bb plugin install file-explorer@navipro-plugins
 bb plugin install image-convert@navipro-plugins
 bb plugin install mcp-sync@navipro-plugins
@@ -25,17 +23,6 @@ installs or updates a plugin on its own. The catalog tracks `main`, so
 
 ## Plugins
 
-### [Simulator (serve-sim)](./serve-sim)
-
-A live, interactive iOS Simulator in the thread's side panel, streamed by
-[serve-sim](https://github.com/EvanBacon/serve-sim). **Annotate** in its
-toolbar freezes the screen in place: click an element of your Expo or React
-Native app, write a note, and the agent gets it as a composer pill with the
-element's `testID`, frame, and a marked screenshot. Needs a Mac with Xcode,
-Node.js, and idb for Annotate.
-
-<img src="./screenshots/serve-sim/panel.png" width="440" alt="Simulator (serve-sim) panel in BB" />
-
 ### [Project Rail](./project-rail)
 
 An icon per project in the sidebar's left rail. Click one to focus the thread
@@ -43,12 +30,6 @@ list on that project, Cmd/Ctrl-click to start a thread there; drag to reorder,
 right-click to hide an icon or give the project a home page.
 
 <img src="./screenshots/project-rail/rail.png" width="340" alt="Project Rail icons in the BB sidebar" />
-
-### [Project Accounts](./project-accounts)
-
-Give some projects their own Claude or Codex login while the Account Pooler
-serves the rest, and see which account serves each thread, with its usage
-windows, in the thread header. Needs the Account Pooler.
 
 ### [File Explorer](./file-explorer)
 

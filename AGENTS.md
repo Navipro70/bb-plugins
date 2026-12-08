@@ -19,7 +19,7 @@ starts here as `<plugin-id>/`, never in a separate repository.
   unbound, so check BB's own bindings first (⇧⌘M, for one, picks the model).
 - Wrap hand-written `:hover` rules in `@media (hover: hover)`, as BB does, or
   they stick after a tap.
-- Prefix plugin CSS classes (`sa-` in serve-sim's Annotate) so they never
+- Prefix plugin CSS classes with a short plugin tag so they never
   clash with BB's styles.
 - Push with the Navipro70 account: `gh` is signed in as Navipro70, while plain
   `git push` may pick another stored GitHub account.
