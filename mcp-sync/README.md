@@ -34,7 +34,9 @@ once, across the providers you enabled in Settings → Providers.
   connectors and project scope bring; they are read-only here.
 - **Sign in** runs `claude mcp login` or `codex mcp login`, which opens the
   browser; **Sign in to N** goes through every server that needs it, one after
-  the other. Antigravity has no sign-in command: sign in from its MCP panel.
+  the other. Antigravity has no sign-in command: Sign in opens its CLI (`agy`)
+  in Terminal, where `/mcp` → the server → Sign in finishes it. The status
+  then comes from Antigravity's saved sign-in, not from a bare handshake.
 - **Disable** keeps a server installed but switched off: `deniedMcpServers`
   in Claude Code's `settings.json`, `enabled = false` in Codex,
   `agy mcp disable` in Antigravity, `mcp.excluded` in Gemini CLI. Cursor

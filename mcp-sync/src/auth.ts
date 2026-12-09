@@ -1,7 +1,9 @@
 // Browser sign-in for remote MCP servers through each harness's own CLI.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Harness } from "./defs";
 
 export interface LoginState {
@@ -15,6 +17,57 @@ const LOGIN: Partial<Record<Harness, (name: string) => [string, string[]]>> = {
   claude: (name) => ["claude", ["mcp", "login", name]],
   codex: (name) => ["codex", ["mcp", "login", name]],
 };
+
+const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Antigravity has no sign-in command: its CLI signs in to an MCP server from
+ * `/mcp` in its terminal UI. On macOS this opens that UI in Terminal.
+ */
+export function antigravitySignIn(name: string, cwd?: string): LoginState {
+  const steps = `type /mcp, pick ${name}, choose Sign in and finish in the browser`;
+  if (process.platform !== "darwin")
+    return {
+      taskId: null,
+      state: "manual",
+      message: `Run \`agy\` in a terminal, ${steps}.`,
+      url: null,
+    };
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-sync-agy-"));
+    const script = join(dir, "antigravity-sign-in.command");
+    writeFileSync(
+      script,
+      [
+        "#!/bin/zsh -l",
+        `cd ${shellQuote(cwd ?? homedir())} || exit 1`,
+        `echo ${shellQuote(`MCP Sync: in Antigravity ${steps}. Close this window when done.`)}`,
+        "exec agy",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(script, 0o700);
+    const child = spawn("open", ["-a", "Terminal", script], {
+      stdio: "ignore",
+      detached: true,
+    });
+    child.once("error", () => {});
+    child.unref();
+  } catch {
+    return {
+      taskId: null,
+      state: "manual",
+      message: `Run \`agy\` in a terminal, ${steps}.`,
+      url: null,
+    };
+  }
+  return {
+    taskId: null,
+    state: "manual",
+    message: `Antigravity opened in Terminal: ${steps}. Then refresh here.`,
+    url: null,
+  };
+}
 
 export function authorizationUrl(output: string): string | null {
   // Control characters end a URL: Claude prints OSC 8 hyperlinks.
@@ -51,15 +104,13 @@ export class LoginJobs {
 
   /** `cwd` is a project's root when the server is kept in that project. */
   start(harness: Harness, name: string, cwd?: string): LoginState {
+    if (harness === "antigravity") return antigravitySignIn(name, cwd);
     const login = LOGIN[harness];
     if (!login)
       return {
         taskId: null,
         state: "manual",
-        message:
-          harness === "antigravity"
-            ? "Sign in from Antigravity: Agent panel → MCP Servers."
-            : "Sign in from this harness's own MCP settings.",
+        message: "Sign in from this harness's own MCP settings.",
         url: null,
       };
     const key = `${harness}:${name}:${cwd ?? ""}`;
@@ -86,9 +137,7 @@ export class LoginJobs {
     const terminal =
       harness === "claude" &&
       (process.platform === "darwin" || process.platform === "linux");
-    const quoted = [binary, ...args]
-      .map((v) => `'${v.replaceAll("'", "'\\''")}'`)
-      .join(" ");
+    const quoted = [binary, ...args].map(shellQuote).join(" ");
     const child = spawn(
       terminal ? "script" : binary,
       !terminal

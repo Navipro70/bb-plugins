@@ -139,3 +139,14 @@ describe("project reads", () => {
     });
   });
 });
+
+describe("Antigravity sign-ins", () => {
+  it("matches a saved MCP sign-in by server name only", async () => {
+    const { hasAntigravitySignIn } = await import("../src/status");
+    const saved = ["mcp-oauth:21st", "mcp-oauth:linear"];
+    expect(hasAntigravitySignIn(saved, "21st")).toBe(true);
+    expect(hasAntigravitySignIn(saved, "Linear")).toBe(true);
+    expect(hasAntigravitySignIn(saved, "1st")).toBe(false);
+    expect(hasAntigravitySignIn([], "21st")).toBe(false);
+  });
+});
