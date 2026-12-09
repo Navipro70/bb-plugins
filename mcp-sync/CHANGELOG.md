@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5 (2026-12-09)
+
+- Antigravity in the project view: a project's servers go into a project
+  plugin, `.agents/plugins/project/`, which Antigravity loads from the
+  workspace (its tools show as `project_<name>`). The folder is kept out of
+  git through `.git/info/exclude`. Disable moves a server to a side file,
+  since Antigravity ignores `disabled` on plugin servers.
+
 ## 0.1.4 (2026-12-09)
 
 - **Project servers**: chips at the top of the page switch to a project's own

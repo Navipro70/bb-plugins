@@ -83,7 +83,11 @@ Project servers live in the project's folder: Claude Code in
 repo's `.mcp.json` (`-s project`), approvals and refusals in
 `.claude/settings.local.json`; Codex in `.codex/config.toml` (read only in a
 trusted project); Gemini CLI in `.gemini/settings.json`; Cursor in
-`.cursor/mcp.json`. Antigravity has no project servers. Removing the last
+`.cursor/mcp.json`; Antigravity in a project plugin,
+`.agents/plugins/project/mcp_config.json` (kept out of git through
+`.git/info/exclude`; its tools show as `project_<name>`, and a switched-off
+server waits in `mcp-sync-disabled.json` beside it, since Antigravity ignores
+`disabled` there). Removing the last
 server deletes a file MCP Sync left empty.
 
 The list of providers comes from bb (`providers.list()`): enabled providers

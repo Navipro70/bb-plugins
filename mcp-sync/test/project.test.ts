@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  installServer,
   readProjectConfig,
   removeCodexServer,
+  removeServer,
   setServerEnabled,
 } from "../src/config";
 
@@ -90,10 +92,32 @@ describe("project reads", () => {
     expect(read.entries.map((e) => e.name)).toEqual(["firebase", "metro"]);
     expect(read.issue).toMatch(/trust/);
   });
-  it("has no Antigravity project servers", async () => {
+  it("keeps Antigravity's project servers in a workspace plugin", async () => {
     const { project, env } = await fixture();
-    const read = await readProjectConfig("antigravity", project, env);
-    expect(read.entries).toEqual([]);
+    await installServer(
+      "antigravity",
+      "docs",
+      { transport: "http", url: "https://docs.example.com/mcp" },
+      env,
+      project,
+    );
+    const dir = join(project, ".agents", "plugins", "project");
+    expect(JSON.parse(await readFile(join(dir, "plugin.json"), "utf8")).name).toBe(
+      "project",
+    );
+    await setServerEnabled("antigravity", "docs", false, env, project);
+    let read = await readProjectConfig("antigravity", project, env);
+    expect(read.entries.map((e) => [e.name, e.disabled])).toEqual([["docs", true]]);
+    // Antigravity ignores `disabled` here, so the server leaves its config.
+    expect(
+      JSON.parse(await readFile(join(dir, "mcp_config.json"), "utf8")).mcpServers,
+    ).toEqual({});
+    await setServerEnabled("antigravity", "docs", true, env, project);
+    read = await readProjectConfig("antigravity", project, env);
+    expect(read.entries.map((e) => [e.name, e.disabled])).toEqual([["docs", false]]);
+    await removeServer("antigravity", "docs", env, project);
+    await expect(readFile(join(dir, "plugin.json"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(project, ".agents"), "utf8")).rejects.toThrow();
   });
   it("turns Claude project servers on and off where Claude reads it", async () => {
     const { home, project, env } = await fixture();

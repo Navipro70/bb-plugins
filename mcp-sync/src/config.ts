@@ -211,8 +211,49 @@ export function projectConfigPath(harness: Harness, project: string): string | n
     case "cursor":
       return join(project, ".cursor", "mcp.json");
     case "antigravity":
-      return null;
+      // Antigravity loads plugins from the workspace's .agents/plugins; their
+      // servers show up as `project_<name>`.
+      return join(project, ".agents", "plugins", AGY_PLUGIN, "mcp_config.json");
   }
+}
+
+/** Switched-off Antigravity project servers, beside the plugin's config. */
+export const agyParkedPath = (path: string) =>
+  join(dirname(path), "mcp-sync-disabled.json");
+
+/** The project plugin MCP Sync keeps Antigravity's project servers in. */
+export const AGY_PLUGIN = "project";
+
+/** Creates the project plugin's manifest and keeps it out of git. */
+async function ensureAgyPlugin(project: string) {
+  const dir = join(project, ".agents", "plugins", AGY_PLUGIN);
+  await mkdir(dir, { recursive: true });
+  const manifest = join(dir, "plugin.json");
+  if ((await readBounded(manifest)) === null)
+    await writeFile(
+      manifest,
+      `${JSON.stringify(
+        {
+          name: AGY_PLUGIN,
+          description: "MCP servers for this project, managed by MCP Sync.",
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  await excludeFromGit(project, `/.agents/plugins/${AGY_PLUGIN}/`);
+}
+
+/** Adds a line to the repo's .git/info/exclude (shared by its worktrees). */
+async function excludeFromGit(project: string, line: string) {
+  const out = await run("git", ["rev-parse", "--git-common-dir"], { cwd: project });
+  if (out.code !== 0) return;
+  const common = out.stdout.trim();
+  const path = join(isAbsolute(common) ? common : join(project, common), "info", "exclude");
+  const content = (await readBounded(path).catch(() => null)) ?? "";
+  if (content.split("\n").some((l) => l.trim() === line)) return;
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${content.replace(/\s*$/, "")}${content.trim() ? "\n" : ""}${line}\n`);
 }
 
 /** Rejects a project path that is not an existing absolute folder. */
@@ -264,15 +305,7 @@ export async function readProjectConfig(
   project: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ConfigRead> {
-  const path = projectConfigPath(harness, project);
-  if (!path)
-    return {
-      harness,
-      path: "",
-      status: "missing",
-      issue: "Antigravity keeps MCP servers only globally.",
-      entries: [],
-    };
+  const path = projectConfigPath(harness, project)!;
   try {
     if (harness === "claude") {
       const { block } = await claudeProjectBlock(project, env);
@@ -312,10 +345,24 @@ export async function readProjectConfig(
       };
     }
     const content = await readBounded(path);
-    if (content === null)
+    const parkedContent =
+      harness === "antigravity" ? await readBounded(agyParkedPath(path)) : null;
+    if (content === null && parkedContent === null)
       return { harness, path, status: "missing", issue: null, entries: [] };
-    const parsed = harness === "codex" ? parseToml(content) : parseJsonFile(content);
+    const parsed =
+      content === null
+        ? {}
+        : harness === "codex"
+          ? parseToml(content)
+          : parseJsonFile(content);
     let entries = entriesOf(harness, parsed);
+    if (parkedContent?.trim())
+      entries = [
+        ...entries,
+        ...entriesOf(harness, parseJsonFile(parkedContent))
+          .filter((p) => !entries.some((e) => e.name === p.name))
+          .map((e) => ({ ...e, disabled: true })),
+      ];
     if (harness === "gemini") {
       const off = excludedNames(parsed);
       entries = entries.map((e) => (off.has(e.name) ? { ...e, disabled: true } : e));
@@ -706,6 +753,20 @@ async function setProjectEnabled(
       await atomicWrite(path!, setCodexEnabled(content, name, enabled));
       return;
     }
+    case "antigravity": {
+      // Antigravity ignores `disabled` on plugin servers, so a switched-off
+      // server waits in a side file it does not read.
+      const parked = agyParkedPath(path!);
+      const [from, to] = enabled ? [parked, path!] : [path!, parked];
+      const source = (await readBounded(from)) ?? "";
+      const value = record(record(source.trim() ? parseJsonFile(source) : {})?.mcpServers)?.[name];
+      if (value === undefined) return;
+      const target = (await readBounded(to)) ?? "";
+      await atomicWrite(to, setJsonServer(target, name, value));
+      await atomicWrite(from, setJsonServer(source, name, undefined));
+      await tidy(parked, project);
+      return;
+    }
     case "gemini": {
       const { content, value } = await readJsonFile(path!);
       const off = excludedNames(value);
@@ -862,9 +923,14 @@ async function installProjectServer(
   shared: boolean,
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const path = projectConfigPath(harness, project);
-  if (!path) throw new Error("Antigravity keeps MCP servers only globally.");
+  const path = projectConfigPath(harness, project)!;
   switch (harness) {
+    case "antigravity": {
+      await ensureAgyPlugin(project);
+      const content = (await readBounded(path)) ?? "";
+      await atomicWrite(path, setJsonServer(content, name, toJsonFamily(harness, def, env)));
+      return;
+    }
     case "claude": {
       // local: ~/.claude.json, this project only; project: the repo's .mcp.json.
       const out = await run(
@@ -925,8 +991,7 @@ async function removeProjectServer(
   project: string,
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const path = projectConfigPath(harness, project);
-  if (!path) throw new Error("Antigravity keeps MCP servers only globally.");
+  const path = projectConfigPath(harness, project)!;
   const read = await readProjectConfig(harness, project, env);
   const entry = read.entries.find((e) => e.name === name);
   if (!entry) return;
@@ -951,12 +1016,34 @@ async function removeProjectServer(
       await tidy(path, project);
       return;
     }
+    case "antigravity":
     case "gemini":
     case "cursor": {
+      if (harness === "antigravity") {
+        const parked = agyParkedPath(path);
+        const held = await readBounded(parked);
+        if (held !== null) {
+          await atomicWrite(parked, setJsonServer(held, name, undefined));
+          await tidy(parked, project);
+        }
+      }
       const content = await readBounded(path);
-      if (content === null) return;
-      await atomicWrite(path, setJsonServer(content, name, undefined));
-      await tidy(path, project);
+      if (content !== null) {
+        await atomicWrite(path, setJsonServer(content, name, undefined));
+        await tidy(path, project);
+      }
+      if (
+        harness === "antigravity" &&
+        (await readBounded(path)) === null &&
+        (await readBounded(agyParkedPath(path))) === null
+      ) {
+        // The plugin held only these servers: take it away with them.
+        const dir = dirname(path);
+        await unlink(join(dir, "plugin.json")).catch(() => {});
+        for (const d of [dir, dirname(dir), dirname(dirname(dir))])
+          if (!(await readdir(d).catch(() => ["x"])).length)
+            await rmdir(d).catch(() => {});
+      }
       return;
     }
   }
