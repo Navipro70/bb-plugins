@@ -1,15 +1,27 @@
 // Reads and writes each harness's user-level MCP configuration on the host.
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { chmod, open, rename, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rename,
+  rmdir,
+  unlink,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import {
   applyEdits,
   modify,
   parse as parseJsonc,
   type ParseError,
 } from "jsonc-parser/lib/esm/main.js";
+import { PROJECT_HARNESSES as PROJECT_LIST } from "./contract";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import {
   fromClaude,
@@ -83,6 +95,10 @@ export interface ConfigEntry {
   name: string;
   def: McpDef | null;
   disabled: boolean;
+  /** Kept in a file inside the repository (Claude Code's `.mcp.json`). */
+  shared?: boolean;
+  /** A `.mcp.json` server Claude Code has not been told to load yet. */
+  pending?: boolean;
 }
 
 export interface ConfigRead {
@@ -142,7 +158,9 @@ export function entriesOf(harness: Harness, parsed: unknown): ConfigEntry[] {
 export async function readConfig(
   harness: Harness,
   env: NodeJS.ProcessEnv = process.env,
+  project?: string,
 ): Promise<ConfigRead> {
+  if (project) return readProjectConfig(harness, project, env);
   const path = configPath(harness, env);
   try {
     const content = await readBounded(path);
@@ -177,19 +195,282 @@ export async function readConfig(
   }
 }
 
+// ---------------------------------------------------------------- projects
+
+export const PROJECT_HARNESSES: readonly Harness[] = PROJECT_LIST;
+
+/** The file inside a project that holds its servers. */
+export function projectConfigPath(harness: Harness, project: string): string | null {
+  switch (harness) {
+    case "claude":
+      return join(project, ".mcp.json");
+    case "codex":
+      return join(project, ".codex", "config.toml");
+    case "gemini":
+      return join(project, ".gemini", "settings.json");
+    case "cursor":
+      return join(project, ".cursor", "mcp.json");
+    case "antigravity":
+      return null;
+  }
+}
+
+/** Rejects a project path that is not an existing absolute folder. */
+export async function checkProject(path: string): Promise<string> {
+  if (!isAbsolute(path)) throw new Error("A project path must be absolute.");
+  const info = await stat(path).catch(() => null);
+  if (!info?.isDirectory())
+    throw new Error("The project's folder is missing on this machine.");
+  return path;
+}
+
+const names = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+
+/** The key of the project's block in `~/.claude.json` `projects`, if any. */
+export async function claudeProjectKey(
+  projects: Record<string, unknown> | null,
+  project: string,
+): Promise<string | null> {
+  if (!projects) return null;
+  if (record(projects[project])) return project;
+  const real = await realpath(project).catch(() => project);
+  if (record(projects[real])) return real;
+  return null;
+}
+
+async function claudeProjectBlock(project: string, env: NodeJS.ProcessEnv) {
+  const content = await readBounded(configPath("claude", env));
+  const root = content ? record(parseJsonFile(content)) : null;
+  const projects = record(root?.projects);
+  const key = await claudeProjectKey(projects, project);
+  return { key, block: key ? record(projects![key]) : null };
+}
+
+async function codexTrusted(project: string, env: NodeJS.ProcessEnv) {
+  try {
+    const content = await readBounded(configPath("codex", env));
+    const projects = record(record(content ? parseToml(content) : null)?.projects);
+    const real = await realpath(project).catch(() => project);
+    const entry = record(projects?.[project]) ?? record(projects?.[real]);
+    return entry?.trust_level === "trusted";
+  } catch {
+    return false;
+  }
+}
+
+export async function readProjectConfig(
+  harness: Harness,
+  project: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ConfigRead> {
+  const path = projectConfigPath(harness, project);
+  if (!path)
+    return {
+      harness,
+      path: "",
+      status: "missing",
+      issue: "Antigravity keeps MCP servers only globally.",
+      entries: [],
+    };
+  try {
+    if (harness === "claude") {
+      const { block } = await claudeProjectBlock(project, env);
+      const shared = await readBounded(path);
+      const denied = await readJsonFile(claudeSettingsPath(env))
+        .then((s) => deniedNames(s.value))
+        .catch(() => new Set<string>());
+      const offLocal = new Set(names(block?.disabledMcpServers));
+      const approval = await claudeApproval(project, block, env);
+      const local = entriesOf("claude", { mcpServers: block?.mcpServers ?? {} }).map(
+        (e) => ({ ...e, disabled: e.disabled || denied.has(e.name) || offLocal.has(e.name) }),
+      );
+      const fromRepo = shared
+        ? entriesOf("claude", parseJsonFile(shared))
+            .filter((e) => !local.some((l) => l.name === e.name))
+            .map((e) => {
+              const off = approval.off.has(e.name);
+              const pending = !off && !approval.all && !approval.on.has(e.name);
+              return {
+                ...e,
+                shared: true,
+                pending,
+                disabled: e.disabled || denied.has(e.name) || off || pending,
+              };
+            })
+        : [];
+      const entries = [...local, ...fromRepo];
+      return {
+        harness,
+        path,
+        status: block || shared !== null ? "loaded" : "missing",
+        issue:
+          fromRepo.length && block?.hasTrustDialogAccepted !== true
+            ? "Claude Code loads the repo's .mcp.json only after you trust this folder: open Claude Code in it once."
+            : null,
+        entries,
+      };
+    }
+    const content = await readBounded(path);
+    if (content === null)
+      return { harness, path, status: "missing", issue: null, entries: [] };
+    const parsed = harness === "codex" ? parseToml(content) : parseJsonFile(content);
+    let entries = entriesOf(harness, parsed);
+    if (harness === "gemini") {
+      const off = excludedNames(parsed);
+      entries = entries.map((e) => (off.has(e.name) ? { ...e, disabled: true } : e));
+    }
+    const issue =
+      harness === "codex" && entries.length && !(await codexTrusted(project, env))
+        ? "Codex reads this file only once you trust the project."
+        : null;
+    return { harness, path, status: "loaded", issue, entries };
+  } catch (error) {
+    return {
+      harness,
+      path,
+      status: "error",
+      issue:
+        (error as NodeJS.ErrnoException).code === "EACCES"
+          ? "Permission denied."
+          : "Could not read or parse this configuration.",
+      entries: [],
+    };
+  }
+}
+
+/** Claude Code's settings files that approve or refuse `.mcp.json` servers. */
+const claudeProjectSettings = (project: string) =>
+  join(project, ".claude", "settings.local.json");
+
+async function claudeApproval(
+  project: string,
+  block: Record<string, unknown> | null,
+  env: NodeJS.ProcessEnv,
+) {
+  const files = await Promise.all(
+    [
+      claudeSettingsPath(env),
+      join(project, ".claude", "settings.json"),
+      claudeProjectSettings(project),
+    ].map((path) =>
+      readJsonFile(path)
+        .then((f) => record(f.value))
+        .catch(() => null),
+    ),
+  );
+  const on = new Set(names(block?.enabledMcpjsonServers));
+  const off = new Set(names(block?.disabledMcpjsonServers));
+  let all = false;
+  for (const file of files) {
+    for (const n of names(file?.enabledMcpjsonServers)) on.add(n);
+    for (const n of names(file?.disabledMcpjsonServers)) off.add(n);
+    if (file?.enableAllProjectMcpServers === true) all = true;
+  }
+  return { on, off, all };
+}
+
+/**
+ * Approves (`on`), refuses (`off`) or forgets (`null`) a `.mcp.json` server
+ * in the project's `.claude/settings.local.json`, where Claude Code reads it.
+ */
+async function setClaudeApproval(
+  project: string,
+  name: string,
+  state: "on" | "off" | null,
+  env: NodeJS.ProcessEnv,
+) {
+  const path = claudeProjectSettings(project);
+  const { content, value } = await readJsonFile(path);
+  let next = content;
+  for (const [list, want] of [
+    ["enabledMcpjsonServers", state === "on"],
+    ["disabledMcpjsonServers", state === "off"],
+  ] as const) {
+    const current = names(record(value)?.[list]);
+    if (current.includes(name) === want) continue;
+    const updated = want ? [...current, name] : current.filter((n) => n !== name);
+    next = setJsonPath(next, [list], updated.length ? updated : undefined);
+  }
+  if (next !== content) {
+    await mkdir(dirname(path), { recursive: true });
+    await atomicWrite(path, next);
+  }
+  // An older refusal in ~/.claude.json would still win.
+  if (state === "on")
+    await setClaudeProjectList(project, "disabledMcpjsonServers", name, false, env);
+}
+
+/** Adds or removes a name in one of Claude's per-project lists. */
+async function setClaudeProjectList(
+  project: string,
+  list: "disabledMcpServers" | "disabledMcpjsonServers" | "enabledMcpjsonServers",
+  name: string,
+  present: boolean,
+  env: NodeJS.ProcessEnv,
+) {
+  const path = configPath("claude", env);
+  // Read right before writing: Claude Code rewrites this file often.
+  const content = (await readBounded(path)) ?? "";
+  const root = content.trim() ? record(parseJsonFile(content)) : null;
+  const projects = record(root?.projects);
+  const key = (await claudeProjectKey(projects, project)) ?? project;
+  const current = names(record(projects?.[key])?.[list]);
+  const has = current.includes(name);
+  if (has === present) return;
+  const next = present ? [...current, name] : current.filter((n) => n !== name);
+  await atomicWrite(path, setJsonPath(content, ["projects", key, list], next));
+}
+
+/** Removes `[mcp_servers.<name>]` and its sub-tables, keeping the rest as is. */
+export function removeCodexServer(content: string, name: string): string {
+  const lines = content.split("\n");
+  const isHeader = (line: string) => /^\s*\[\[?[^\]]+\]\]?\s*(#.*)?$/.test(line);
+  const owns = (line: string) => {
+    if (!isHeader(line) || line.trim().startsWith("[[")) return false;
+    try {
+      return !!record(
+        record(record(parseToml(line.replace(/#.*$/, "")))?.mcp_servers)?.[name],
+      );
+    } catch {
+      return false;
+    }
+  };
+  const keep: string[] = [];
+  let dropping = false;
+  let found = false;
+  for (const line of lines) {
+    if (isHeader(line)) {
+      dropping = owns(line);
+      found ||= dropping;
+    }
+    if (!dropping) keep.push(line);
+  }
+  if (!found) throw new Error(`Could not find ${name} in the project's Codex config.`);
+  const next = `${keep.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s*$/, "")}\n`;
+  if (record(record(record(parseToml(next))?.mcp_servers)?.[name]))
+    throw new Error(`Could not remove ${name} from the project's Codex config.`);
+  return next.trim() ? next : "";
+}
+
 // ---------------------------------------------------------------- CLI helper
 
 export function run(
   command: string,
   args: string[],
-  options: { input?: string; timeoutMs?: number; signal?: AbortSignal } = {},
+  options: {
+    input?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    cwd?: string;
+  } = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = execFile(
       command,
       args,
       {
-        cwd: homedir(),
+        cwd: options.cwd ?? homedir(),
         timeout: options.timeoutMs ?? 60_000,
         maxBuffer: 8 * 1024 * 1024,
         signal: options.signal,
@@ -363,11 +644,14 @@ export async function setServerEnabled(
   name: string,
   enabled: boolean,
   env: NodeJS.ProcessEnv = process.env,
+  project?: string,
 ): Promise<void> {
   if (!validName(name)) throw new Error("This server name cannot be used.");
-  const read = await readConfig(harness, env);
-  if (!read.entries.some((e) => e.name === name))
+  const read = await readConfig(harness, env, project);
+  const entry = read.entries.find((e) => e.name === name);
+  if (!entry)
     throw new Error(`${name} is not installed in ${HARNESS_LABELS[harness]}.`);
+  if (project) return setProjectEnabled(harness, name, enabled, entry, project, env);
   switch (harness) {
     case "claude": {
       const path = claudeSettingsPath(env);
@@ -401,6 +685,40 @@ export async function setServerEnabled(
   }
 }
 
+
+async function setProjectEnabled(
+  harness: Harness,
+  name: string,
+  enabled: boolean,
+  entry: ConfigEntry,
+  project: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const path = projectConfigPath(harness, project);
+  switch (harness) {
+    case "claude":
+      if (entry.shared) await setClaudeApproval(project, name, enabled ? "on" : "off", env);
+      else
+        await setClaudeProjectList(project, "disabledMcpServers", name, !enabled, env);
+      return;
+    case "codex": {
+      const content = (await readBounded(path!)) ?? "";
+      await atomicWrite(path!, setCodexEnabled(content, name, enabled));
+      return;
+    }
+    case "gemini": {
+      const { content, value } = await readJsonFile(path!);
+      const off = excludedNames(value);
+      if (enabled) off.delete(name);
+      else off.add(name);
+      await atomicWrite(path!, setJsonPath(content, ["mcp", "excluded"], [...off]));
+      return;
+    }
+    default:
+      throw new Error(`${HARNESS_LABELS[harness]} cannot turn project servers on and off here.`);
+  }
+}
+
 // ---------------------------------------------------------------- install/remove
 
 async function clearClaudeDenied(name: string, env: NodeJS.ProcessEnv) {
@@ -419,9 +737,11 @@ export async function installServer(
   name: string,
   def: McpDef,
   env: NodeJS.ProcessEnv = process.env,
+  project?: string,
+  shared = false,
 ): Promise<void> {
   if (!validName(name)) throw new Error("This server name cannot be used.");
-  const existing = await readConfig(harness, env);
+  const existing = await readConfig(harness, env, project);
   if (existing.status === "error")
     throw new Error(
       `${HARNESS_LABELS[harness]} config could not be read: ${existing.issue}`,
@@ -430,6 +750,7 @@ export async function installServer(
     throw new Error(
       `${name} is already installed in ${HARNESS_LABELS[harness]}.`,
     );
+  if (project) return installProjectServer(harness, name, def, project, shared, env);
   switch (harness) {
     case "claude": {
       // Claude rewrites ~/.claude.json constantly; its own CLI is the safe writer.
@@ -501,8 +822,10 @@ export async function removeServer(
   harness: Harness,
   name: string,
   env: NodeJS.ProcessEnv = process.env,
+  project?: string,
 ): Promise<void> {
   if (!validName(name)) throw new Error("This server name cannot be used.");
+  if (project) return removeProjectServer(harness, name, project, env);
   switch (harness) {
     case "claude": {
       const out = await run("claude", ["mcp", "remove", "-s", "user", name]);
@@ -526,6 +849,114 @@ export async function removeServer(
       const content = await readBounded(path);
       if (content === null) return;
       await atomicWrite(path, setJsonServer(content, name, undefined));
+      return;
+    }
+  }
+}
+
+async function installProjectServer(
+  harness: Harness,
+  name: string,
+  def: McpDef,
+  project: string,
+  shared: boolean,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const path = projectConfigPath(harness, project);
+  if (!path) throw new Error("Antigravity keeps MCP servers only globally.");
+  switch (harness) {
+    case "claude": {
+      // local: ~/.claude.json, this project only; project: the repo's .mcp.json.
+      const out = await run(
+        "claude",
+        ["mcp", "add-json", "-s", shared ? "project" : "local", name, "-"],
+        { input: JSON.stringify(toClaude(def)), cwd: project },
+      );
+      if (out.code !== 0) throw cliError(harness, out);
+      if (shared) await setClaudeApproval(project, name, "on", env);
+      else await setClaudeProjectList(project, "disabledMcpServers", name, false, env);
+      return;
+    }
+    case "codex": {
+      await mkdir(dirname(path), { recursive: true });
+      const content = (await readBounded(path)) ?? "";
+      await atomicWrite(path, appendCodexServer(content, name, def));
+      return;
+    }
+    case "gemini":
+    case "cursor": {
+      await mkdir(dirname(path), { recursive: true });
+      const content = (await readBounded(path)) ?? "";
+      await atomicWrite(path, setJsonServer(content, name, toJsonFamily(harness, def, env)));
+      return;
+    }
+  }
+}
+
+/**
+ * Deletes a project file our removal left with nothing in it, and its
+ * `.codex` / `.claude` style folder when that is empty too.
+ */
+async function tidy(path: string, project: string) {
+  try {
+    const content = (await readBounded(path))?.trim();
+    if (content === undefined) return;
+    if (content) {
+      if (path.endsWith(".toml")) return;
+      const value = record(parseJsonFile(content));
+      const keys = Object.keys(value ?? {});
+      const emptyServers =
+        keys.length === 1 &&
+        keys[0] === "mcpServers" &&
+        Object.keys(record(value!.mcpServers) ?? {}).length === 0;
+      if (keys.length && !emptyServers) return;
+    }
+    await unlink(path);
+    const dir = dirname(path);
+    if (dir !== project && !(await readdir(dir)).length) await rmdir(dir);
+  } catch {
+    /* Leave anything unexpected alone. */
+  }
+}
+
+async function removeProjectServer(
+  harness: Harness,
+  name: string,
+  project: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const path = projectConfigPath(harness, project);
+  if (!path) throw new Error("Antigravity keeps MCP servers only globally.");
+  const read = await readProjectConfig(harness, project, env);
+  const entry = read.entries.find((e) => e.name === name);
+  if (!entry) return;
+  switch (harness) {
+    case "claude": {
+      const out = await run(
+        "claude",
+        ["mcp", "remove", "-s", entry.shared ? "project" : "local", name],
+        { cwd: project },
+      );
+      if (out.code !== 0) throw cliError(harness, out);
+      if (entry.shared) {
+        await setClaudeApproval(project, name, null, env);
+        await tidy(path, project);
+        await tidy(claudeProjectSettings(project), project);
+      } else await setClaudeProjectList(project, "disabledMcpServers", name, false, env);
+      return;
+    }
+    case "codex": {
+      const content = (await readBounded(path)) ?? "";
+      await atomicWrite(path, removeCodexServer(content, name));
+      await tidy(path, project);
+      return;
+    }
+    case "gemini":
+    case "cursor": {
+      const content = await readBounded(path);
+      if (content === null) return;
+      await atomicWrite(path, setJsonServer(content, name, undefined));
+      await tidy(path, project);
       return;
     }
   }

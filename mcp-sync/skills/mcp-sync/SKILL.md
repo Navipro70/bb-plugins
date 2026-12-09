@@ -1,6 +1,6 @@
 ---
 name: mcp-sync
-description: Install, add, connect, sign in to, disable or remove an MCP server for every agent provider in bb at once (Claude Code, Codex, Antigravity, Gemini CLI, Cursor) with `bb mcp-sync`. Use whenever the user asks to install or set up an MCP server, gives a link to an MCP server's docs or repo, pastes an MCP config or `claude mcp add` / `codex mcp add` line, or asks why an MCP is missing, disabled or not signed in.
+description: Install, add, connect, sign in to, disable or remove an MCP server for every agent provider in bb at once (Claude Code, Codex, Antigravity, Gemini CLI, Cursor), globally or for one project only, with `bb mcp-sync`. Use whenever the user asks to install or set up an MCP server (also "for this project" or "only in <project>"), gives a link to an MCP server's docs or repo, pastes an MCP config or `claude mcp add` / `codex mcp add` line, or asks why an MCP is missing, disabled or not signed in.
 ---
 
 # MCP Sync
@@ -38,6 +38,35 @@ only.
 6. Tell the user the server is ready in which providers. New threads pick it
    up; a running thread needs a restart.
 
+## Global or one project
+
+A server is global (every project's agents load it) unless it belongs to one
+project. Install it for a project with `--project`:
+
+- when the user says "for this project", "only in <project>", or "locally";
+- when the server only makes sense in one codebase: its database, its own
+  backend or API, its app store or analytics account, a dev server or
+  simulator tied to that repo, or a key that belongs to that project.
+
+Otherwise install it globally. Ask only when it is truly unclear.
+
+`--project` takes a bb project name, id or folder; `--project .` means the
+project the current thread runs in. Every command takes it:
+`bb mcp-sync add <name> --project . --config '<snippet>'`,
+`bb mcp-sync login <name> --project .`, `list --project .`, and so on.
+`bb mcp-sync projects` lists the projects and how many servers each keeps.
+
+- Claude Code keeps a project's servers in `~/.claude.json` for that folder
+  (this machine only). Add `--shared` to put them in the repo's `.mcp.json`
+  instead, so everyone who clones it gets them; only do that when the user
+  asks to share, and never with a secret in the snippet.
+- Codex keeps them in `<project>/.codex/config.toml`; Codex reads it only in
+  a project the user has trusted.
+- Antigravity has no project servers, so `--project` skips it.
+- To move a global server into one project: `bb mcp-sync install <name>
+  --project <project>` (copies it from the global list), then
+  `bb mcp-sync remove <name>` to drop the global copy, once the user agrees.
+
 ## Other commands
 
 - `bb mcp-sync list` shows each server's state per provider (`connected`,
@@ -47,11 +76,13 @@ only.
 - `bb mcp-sync disable <name>` / `enable <name>` turn a server off or on
   without removing it (Claude Code: `deniedMcpServers` in its settings;
   Codex: `enabled = false`; Antigravity: `agy mcp disable`). Cursor has no
-  file setting for this.
+  file setting for this. In a project, `enable` also approves a server from
+  the repo's `.mcp.json`, which Claude Code skips until it is approved.
 - `bb mcp-sync remove <name>` removes it from every provider and the shared
   list; with `--harness` only from those providers.
 
-All commands take `--harness <ids>` (comma-separated) to limit providers.
+All commands take `--harness <ids>` (comma-separated) to limit providers and
+`--project <project>` to work on one project's servers.
 
 ## Notes
 

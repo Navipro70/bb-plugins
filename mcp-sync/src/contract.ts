@@ -10,6 +10,13 @@ export const harnessSchema = z.enum([
 ]);
 const name = z.string().min(1).max(120);
 
+/** Providers that keep MCP servers per project; Antigravity is global only. */
+export const PROJECT_HARNESSES = ["claude", "codex", "gemini", "cursor"] as const;
+/** A project's root folder on the host (host calls). */
+const projectPath = z.string().min(1).max(4096);
+/** A bb project id (page and CLI calls). */
+const projectId = z.string().min(1).max(200);
+
 const summarySchema = z.object({
   transport: z.enum(["stdio", "http", "sse"]),
   target: z.string(),
@@ -38,6 +45,8 @@ export const scanSchema = z.object({
           name: z.string(),
           summary: summarySchema.nullable(),
           disabled: z.boolean(),
+          shared: z.boolean().optional(),
+          pending: z.boolean().optional(),
         }),
       ),
     }),
@@ -78,6 +87,8 @@ const target = z.object({ harness: harnessSchema, name }).strict();
 const toggle = z
   .object({ harness: harnessSchema, name, enabled: z.boolean() })
   .strict();
+const hostTarget = target.extend({ project: projectPath.optional() });
+const hostToggle = toggle.extend({ project: projectPath.optional() });
 const strMap = z.record(z.string(), z.string());
 export const defSchema = z
   .object({
@@ -94,7 +105,10 @@ export const defSchema = z
     message: "A stdio server needs a command; a remote one needs a URL.",
   });
 const harnesses = z
-  .object({ harnesses: z.array(harnessSchema).max(5) })
+  .object({
+    harnesses: z.array(harnessSchema).max(5),
+    project: projectPath.optional(),
+  })
   .strict();
 const task = z.object({ taskId: z.string().uuid() }).strict();
 
@@ -104,12 +118,32 @@ export const hostContract = defineRpcContract({
     input: harnesses,
     output: z.record(z.string(), checkSchema),
   },
-  install: { input: target, output: z.null() },
-  remove: { input: target, output: z.null() },
-  replace: { input: target, output: z.null() },
+  /**
+   * In a project, `def` (or else the project's own copy, or else the shared
+   * library) is installed; `shared` puts Claude Code's copy in `.mcp.json`.
+   */
+  install: {
+    input: hostTarget.extend({
+      def: defSchema.optional(),
+      shared: z.boolean().optional(),
+    }),
+    output: z.null(),
+  },
+  remove: { input: hostTarget, output: z.null() },
+  replace: { input: hostTarget, output: z.null() },
   adopt: { input: target, output: z.null() },
   forget: { input: z.object({ name }).strict(), output: z.null() },
-  setEnabled: { input: toggle, output: z.null() },
+  setEnabled: { input: hostToggle, output: z.null() },
+  /** How many servers each project folder keeps for these harnesses. */
+  counts: {
+    input: z
+      .object({
+        paths: z.array(projectPath).max(500),
+        harnesses: z.array(harnessSchema).max(5),
+      })
+      .strict(),
+    output: z.record(z.string(), z.number()),
+  },
   /** Puts a definition into the library; `replace` overwrites one of that name. */
   define: {
     input: z
@@ -122,7 +156,7 @@ export const hostContract = defineRpcContract({
       .strict(),
     output: z.object({ changed: z.boolean() }),
   },
-  login: { input: target, output: loginSchema },
+  login: { input: hostTarget, output: loginSchema },
   poll: { input: task, output: loginSchema },
   cancel: { input: task, output: loginSchema },
 });
@@ -137,8 +171,19 @@ const providerSchema = z.object({
 });
 export type Provider = z.infer<typeof providerSchema>;
 
+const projectSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  path: z.string().nullable(),
+});
+export type ProjectInfo = z.infer<typeof projectSchema>;
+
 export const snapshotSchema = z.object({
+  /** The project this snapshot is for; null for the global list. */
+  project: projectSchema.nullable(),
   providers: z.array(providerSchema),
+  /** Enabled providers that keep MCP servers only globally. */
+  globalOnly: z.array(providerSchema),
   scan: scanSchema.nullable(),
   checks: z.record(z.string(), checkSchema),
   checking: z.array(harnessSchema),
@@ -153,26 +198,37 @@ const outcome = z.object({
 });
 export type Outcome = z.infer<typeof outcome>;
 
+const scoped = z.object({ project: projectId.optional() }).strict();
+const scopedTarget = target.extend({ project: projectId.optional() });
+
 export const rpcContract = defineRpcContract({
-  snapshot: { input: z.null(), output: snapshotSchema },
-  refresh: { input: z.null(), output: snapshotSchema },
+  snapshot: { input: scoped.nullable(), output: snapshotSchema },
+  refresh: { input: scoped.nullable(), output: snapshotSchema },
+  /** bb projects on this machine and how many MCP servers each keeps. */
+  projects: {
+    input: z.null(),
+    output: z.array(projectSchema.extend({ count: z.number() })),
+  },
   recheck: {
-    input: z.object({ harness: harnessSchema }).strict(),
+    input: scoped.extend({ harness: harnessSchema }),
     output: z.null(),
   },
-  install: { input: target, output: outcome },
-  remove: { input: target, output: outcome },
-  replace: { input: target, output: outcome },
+  install: { input: scopedTarget, output: outcome },
+  remove: { input: scopedTarget, output: outcome },
+  replace: { input: scopedTarget, output: outcome },
   adopt: { input: target, output: outcome },
-  installEverywhere: { input: z.object({ name }).strict(), output: outcome },
+  installEverywhere: { input: scoped.extend({ name }), output: outcome },
   installAllMissing: {
-    input: z.object({ harness: harnessSchema }).strict(),
+    input: scoped.extend({ harness: harnessSchema }),
     output: outcome,
   },
-  removeEverywhere: { input: z.object({ name }).strict(), output: outcome },
-  setEnabled: { input: toggle, output: outcome },
+  removeEverywhere: { input: scoped.extend({ name }), output: outcome },
+  setEnabled: {
+    input: toggle.extend({ project: projectId.optional() }),
+    output: outcome,
+  },
   setEnabledEverywhere: {
-    input: z.object({ name, enabled: z.boolean() }).strict(),
+    input: scoped.extend({ name, enabled: z.boolean() }),
     output: outcome,
   },
   /** Reads a pasted snippet and installs each server into `harnesses`. */
@@ -183,11 +239,14 @@ export const rpcContract = defineRpcContract({
         name: name.optional(),
         harnesses: z.array(harnessSchema).max(5).optional(),
         replace: z.boolean().optional(),
+        project: projectId.optional(),
+        /** In a project: Claude Code's copy goes in the repo's `.mcp.json`. */
+        shared: z.boolean().optional(),
       })
       .strict(),
     output: outcome.extend({ names: z.array(z.string()) }),
   },
-  login: { input: target, output: loginSchema },
+  login: { input: scopedTarget, output: loginSchema },
   poll: { input: task, output: loginSchema },
   cancel: { input: task, output: loginSchema },
 });

@@ -187,6 +187,8 @@ export function probeDef(
     signal?: AbortSignal;
     /** Codex starts stdio servers with only these parent variables. */
     inherit?: readonly string[];
+    /** Folder a stdio server starts in (a project's root); default home. */
+    cwd?: string;
   },
 ): Promise<Status> {
   const env = options.env ?? process.env;
@@ -205,7 +207,9 @@ export function probeDef(
         command: def.command!,
         args: def.args ?? [],
         env: merged,
-        cwd: def.cwd ? resolvePath(homedir(), def.cwd) : homedir(),
+        cwd: def.cwd
+          ? resolvePath(options.cwd ?? homedir(), def.cwd)
+          : (options.cwd ?? homedir()),
         timeoutMs,
       },
       options.signal,

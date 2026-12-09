@@ -19,6 +19,8 @@ export interface Cell {
   summary: Summary | null;
   /** Installed, but started differently from the shared setup. */
   differs: boolean;
+  /** Kept in the repository (Claude Code's `.mcp.json`). */
+  shared: boolean;
 }
 
 export interface Row {
@@ -62,6 +64,7 @@ export function buildRows(snapshot: Snapshot | null): Row[] {
           message: "Not installed",
           summary: null,
           differs: false,
+          shared: false,
         };
         continue;
       }
@@ -72,7 +75,9 @@ export function buildRows(snapshot: Snapshot | null): Row[] {
       let message: string;
       if (entry.disabled) {
         state = "disabled";
-        message = "Disabled";
+        message = entry.pending
+          ? "Not approved yet: Claude Code skips it until you enable it"
+          : "Disabled";
       } else if (checking && !status) {
         state = "checking";
         message = "Checking…";
@@ -88,6 +93,7 @@ export function buildRows(snapshot: Snapshot | null): Row[] {
         state,
         message,
         summary: entry.summary,
+        shared: !!entry.shared,
         // A wrapper that launches Claude Code's own entry is the same server.
         differs:
           !!lib &&

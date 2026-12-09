@@ -51,7 +51,7 @@ export function parseClaudeStatus(text: string): Status {
     );
   if (/pending approval/i.test(t)) return status("unknown", "Pending approval");
   if (/not checked/i.test(t)) return status("unknown", "Not checked");
-  if (/disabled/i.test(t)) return status("disabled", "Disabled");
+  if (/^⊘|disabled/i.test(t)) return status("disabled", "Disabled");
   if (/connected/i.test(t)) return status("connected", "Connected");
   return status("unknown", t.slice(0, 120) || "Status unavailable");
 }
@@ -63,7 +63,7 @@ export function parseClaudeList(output: string): Map<string, Status> {
     const line = raw.trimEnd();
     const colon = line.indexOf(": ");
     if (colon <= 0) continue;
-    const marker = line.search(/ - (?=[✔✓✘✗!⚠⏸]|Not checked|Pending|Disabled)/);
+    const marker = line.search(/ - (?=[✔✓✘✗!⚠⏸⊘]|Not checked|Pending|Disabled)/);
     if (marker < 0) continue;
     const name = line.slice(0, colon);
     if (/^(Location|Checking|For help)/.test(name)) continue;
@@ -100,10 +100,12 @@ const missingDef = status("failed", "Definition is incomplete or unsupported");
 async function checkClaude(
   entries: ConfigEntry[],
   signal?: AbortSignal,
+  project?: string,
 ): Promise<HarnessCheck> {
   const out = await run("claude", ["mcp", "list"], {
     timeoutMs: 150_000,
     signal,
+    cwd: project,
   });
   const listed = parseClaudeList(out.stdout);
   if (!listed.size && out.code !== 0)
@@ -123,8 +125,9 @@ async function checkClaude(
     statuses[entry.name] =
       listed.get(entry.name) ??
       status("unknown", "Not reported by Claude Code");
+  // A project view lists only its own servers.
   const externals = [...listed]
-    .filter(([name]) => !names.has(name))
+    .filter(([name]) => !project && !names.has(name))
     .map(([name, s]) => ({ name, kind: externalKind(name), status: s }));
   return { statuses, externals, error: null };
 }
@@ -133,10 +136,12 @@ async function checkCodex(
   entries: ConfigEntry[],
   cache: ProbeCache,
   signal?: AbortSignal,
+  project?: string,
 ): Promise<HarnessCheck> {
   const out = await run("codex", ["mcp", "list", "--json"], {
     timeoutMs: 30_000,
     signal,
+    cwd: project,
   });
   let rows: Array<Record<string, unknown>> = [];
   try {
@@ -171,6 +176,7 @@ async function checkCodex(
     statuses[entry.name] = await cachedProbe(cache, "codex", entry.def, {
       inherit: CODEX_BASE_ENV,
       signal,
+      cwd: project,
     });
   });
   return { statuses, externals: [], error: null };
@@ -181,13 +187,17 @@ async function checkByProbe(
   entries: ConfigEntry[],
   cache: ProbeCache,
   signal?: AbortSignal,
+  project?: string,
 ): Promise<HarnessCheck> {
   const statuses: Record<string, Status> = {};
   await mapLimit(entries, 4, async (entry) => {
     if (entry.disabled) statuses[entry.name] = status("disabled", "Disabled");
     else if (!entry.def) statuses[entry.name] = missingDef;
     else {
-      const result = await cachedProbe(cache, "full", entry.def, { signal });
+      const result = await cachedProbe(cache, "full", entry.def, {
+        signal,
+        cwd: project,
+      });
       statuses[entry.name] =
         result.state === "auth" && harness === "antigravity"
           ? status("auth", "Sign in from Antigravity's MCP settings")
@@ -200,6 +210,7 @@ async function checkByProbe(
 export async function checkHarnesses(
   input: Array<{ harness: Harness; entries: ConfigEntry[] }>,
   signal?: AbortSignal,
+  project?: string,
 ): Promise<Partial<Record<Harness, HarnessCheck>>> {
   const cache: ProbeCache = new Map();
   const results = await Promise.all(
@@ -207,10 +218,10 @@ export async function checkHarnesses(
       try {
         const check =
           harness === "claude"
-            ? await checkClaude(entries, signal)
+            ? await checkClaude(entries, signal, project)
             : harness === "codex"
-              ? await checkCodex(entries, cache, signal)
-              : await checkByProbe(harness, entries, cache, signal);
+              ? await checkCodex(entries, cache, signal, project)
+              : await checkByProbe(harness, entries, cache, signal, project);
         return [harness, check] as const;
       } catch {
         return [

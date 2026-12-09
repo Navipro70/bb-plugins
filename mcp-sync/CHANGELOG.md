@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.4 (2026-12-09)
+
+- **Project servers**: chips at the top of the page switch to a project's own
+  MCP servers, with the same matrix, provider tabs, add, sign-in, disable and
+  remove. A project's New thread page links to it with a server count.
+- Add a server to one project from a snippet, copy one in from the global
+  list, or share Claude Code's copy through the repo's `.mcp.json`.
+- `.mcp.json` servers Claude Code has not approved show **Not approved**;
+  **Enable** approves them in `.claude/settings.local.json`.
+- `--project <name|id|folder|.>` on every CLI command and a new
+  `bb mcp-sync projects`; the skill tells agents when a server belongs to one
+  project.
+
 ## 0.1.3 (2026-12-06)
 
 - **Add MCP** on the page and `bb mcp-sync add`: paste a server's install
