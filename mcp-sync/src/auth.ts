@@ -49,7 +49,8 @@ interface Job {
 export class LoginJobs {
   private jobs = new Map<string, Job>();
 
-  start(harness: Harness, name: string): LoginState {
+  /** `cwd` is a project's root when the server is kept in that project. */
+  start(harness: Harness, name: string, cwd?: string): LoginState {
     const login = LOGIN[harness];
     if (!login)
       return {
@@ -61,7 +62,7 @@ export class LoginJobs {
             : "Sign in from this harness's own MCP settings.",
         url: null,
       };
-    const key = `${harness}:${name}`;
+    const key = `${harness}:${name}:${cwd ?? ""}`;
     for (const job of this.jobs.values())
       if (job.key === key && job.value.state === "waiting")
         return { ...job.value };
@@ -96,7 +97,7 @@ export class LoginJobs {
           ? ["--quiet", "--return", "--command", quoted, "/dev/null"]
           : ["-q", "/dev/null", binary, ...args],
       {
-        cwd: homedir(),
+        cwd: cwd ?? homedir(),
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
         env: {

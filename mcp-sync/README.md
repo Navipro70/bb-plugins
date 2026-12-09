@@ -44,6 +44,14 @@ once, across the providers you enabled in Settings → Providers.
   which servers need a sign-in. Turn this off with the **Hide sign-in
   warnings in threads** setting
   (`bb plugin config mcp-sync set hideSignInWarnings false`).
+- **Project servers**: the chips at the top switch from the global list to a
+  project's own servers, with the same page (add, sign in, disable, remove)
+  for servers only that project's agents load. The New thread page of a
+  project shows how many it has and opens that view. **Add MCP** there can
+  also copy a server in from the global list, and **Share via the repo**
+  puts Claude Code's copy in the repo's `.mcp.json` instead of this machine
+  only. A `.mcp.json` server Claude Code has not approved shows **Not
+  approved**; **Enable** approves it in `.claude/settings.local.json`.
 - An agent skill and a `bb mcp-sync` command, so an agent asked to install an
   MCP installs it into every provider:
 
@@ -55,8 +63,10 @@ once, across the providers you enabled in Settings → Providers.
   | `bb mcp-sync install <name>` | install a known server where it is missing |
   | `bb mcp-sync disable <name>` / `enable <name>` | switch it off or on |
   | `bb mcp-sync remove <name>` | remove it everywhere and from the shared list |
+  | `bb mcp-sync projects` | bb projects and how many servers each keeps |
 
-  Every command takes `--harness claude,codex,…` to limit providers.
+  Every command takes `--harness claude,codex,…` to limit providers and
+  `--project <name|id|folder|.>` to work on one project's servers.
 
 ## Supported providers
 
@@ -67,6 +77,14 @@ once, across the providers you enabled in Settings → Providers.
 | Antigravity (any provider id with `antigravity`) | `~/.gemini/config/mcp_config.json` | `agy mcp add`, `agy mcp remove` (agy also updates the IDE's copy) |
 | Gemini CLI (`*gemini*`) | `~/.gemini/settings.json` | in-place JSON edit |
 | Cursor (`*cursor*`) | `~/.cursor/mcp.json` | in-place JSON edit |
+
+Project servers live in the project's folder: Claude Code in
+`~/.claude.json` under the folder (`claude mcp add-json -s local`) or the
+repo's `.mcp.json` (`-s project`), approvals and refusals in
+`.claude/settings.local.json`; Codex in `.codex/config.toml` (read only in a
+trusted project); Gemini CLI in `.gemini/settings.json`; Cursor in
+`.cursor/mcp.json`. Antigravity has no project servers. Removing the last
+server deletes a file MCP Sync left empty.
 
 The list of providers comes from bb (`providers.list()`): enabled providers
 available on the server machine, in your saved order. Other enabled providers

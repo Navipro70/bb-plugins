@@ -2,8 +2,10 @@ import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { hostContract } from "./src/contract";
 import { LoginJobs } from "./src/auth";
 import {
+  checkProject,
   HARNESS_LABELS,
   installServer,
+  PROJECT_HARNESSES,
   readConfig,
   removeServer,
   setServerEnabled,
@@ -34,16 +36,55 @@ async function libraryDef(lib: Library, name: string) {
   return entry.def;
 }
 
+const projectHarnesses = (harnesses: Harness[]) =>
+  harnesses.filter((h) => PROJECT_HARNESSES.includes(h));
+
+/**
+ * A project's own definition of a server: the first provider's copy in
+ * Claude Code, Codex, Gemini CLI, Cursor order.
+ */
+async function projectDefs(project: string) {
+  const reads = await Promise.all(
+    PROJECT_HARNESSES.map((h) => readConfig(h, process.env, project)),
+  );
+  const defs = new Map<string, { def: McpDef; origin: Harness }>();
+  for (const read of reads)
+    for (const entry of read.entries)
+      if (entry.def && !defs.has(entry.name))
+        defs.set(entry.name, { def: entry.def, origin: read.harness });
+  return defs;
+}
+
+/** What to install into a project: its own copy, else the shared library's. */
+async function defForProject(lib: Library, project: string, name: string) {
+  return (await projectDefs(project)).get(name)?.def ?? libraryDef(lib, name);
+}
+
+const checked = (project: string | undefined) =>
+  project ? checkProject(project) : Promise.resolve(undefined);
+
 export default experimental_defineHostEntry({
   contract: hostContract,
   dispose: () => logins.dispose(),
   handlers: {
-    scan: async ({ harnesses }, context) => {
+    scan: async ({ harnesses, project }, context) => {
       const lib = libraryFor(context.experimental_paths.dataDir);
+      const root = await checked(project);
       const reads = await Promise.all(
-        harnesses.map((harness) => readConfig(harness)),
+        (root ? projectHarnesses(harnesses) : harnesses).map((harness) =>
+          readConfig(harness, process.env, root),
+        ),
       );
-      const file = await lib.capture(reads);
+      // A project's servers stay out of the shared library; its own first
+      // copy of each server stands in for it.
+      const library = root
+        ? [...(await projectDefs(root))].map(([name, { def, origin }]) => ({
+            name,
+            def,
+            origin,
+            updatedAt: "",
+          }))
+        : Object.values((await lib.capture(reads)).entries);
       return {
         scannedAt: new Date().toISOString(),
         reads: reads.map((read) => ({
@@ -55,9 +96,11 @@ export default experimental_defineHostEntry({
             name: entry.name,
             summary: entry.def ? summarize(entry.def) : null,
             disabled: entry.disabled,
+            ...(entry.shared ? { shared: true } : {}),
+            ...(entry.pending ? { pending: true } : {}),
           })),
         })),
-        library: Object.values(file.entries)
+        library: library
           .map((entry) => ({
             name: entry.name,
             origin: entry.origin,
@@ -67,32 +110,50 @@ export default experimental_defineHostEntry({
           .sort((a, b) => a.name.localeCompare(b.name)),
       };
     },
-    check: async ({ harnesses }, context) => {
+    check: async ({ harnesses, project }, context) => {
+      const root = await checked(project);
       const reads = await Promise.all(
-        harnesses.map((harness) => readConfig(harness)),
+        (root ? projectHarnesses(harnesses) : harnesses).map((harness) =>
+          readConfig(harness, process.env, root),
+        ),
       );
       return checkHarnesses(
         reads.map((read) => ({ harness: read.harness, entries: read.entries })),
         context.signal,
+        root,
       );
     },
-    install: ({ harness, name }, context) =>
+    install: ({ harness, name, project, def, shared }, context) =>
       serial(async () => {
         const lib = libraryFor(context.experimental_paths.dataDir);
-        await installServer(harness, name, await libraryDef(lib, name));
+        const root = await checked(project);
+        const source = def
+          ? clean(def as McpDef)
+          : root
+            ? await defForProject(lib, root, name)
+            : await libraryDef(lib, name);
+        await installServer(harness, name, source, process.env, root, shared);
         return null;
       }),
-    remove: ({ harness, name }) =>
+    remove: ({ harness, name, project }) =>
       serial(async () => {
-        await removeServer(harness, name);
+        await removeServer(harness, name, process.env, await checked(project));
         return null;
       }),
-    replace: ({ harness, name }, context) =>
+    replace: ({ harness, name, project }, context) =>
       serial(async () => {
         const lib = libraryFor(context.experimental_paths.dataDir);
-        const def = await libraryDef(lib, name);
-        await removeServer(harness, name);
-        await installServer(harness, name, def);
+        const root = await checked(project);
+        const def = root
+          ? await defForProject(lib, root, name)
+          : await libraryDef(lib, name);
+        const shared = root
+          ? (await readConfig(harness, process.env, root)).entries.find(
+              (e) => e.name === name,
+            )?.shared
+          : false;
+        await removeServer(harness, name, process.env, root);
+        await installServer(harness, name, def, process.env, root, shared);
         return null;
       }),
     adopt: ({ harness, name }, context) =>
@@ -121,11 +182,29 @@ export default experimental_defineHostEntry({
         });
         return null;
       }),
-    setEnabled: ({ harness, name, enabled }) =>
+    setEnabled: ({ harness, name, enabled, project }) =>
       serial(async () => {
-        await setServerEnabled(harness, name, enabled);
+        await setServerEnabled(
+          harness,
+          name,
+          enabled,
+          process.env,
+          await checked(project),
+        );
         return null;
       }),
+    counts: async ({ paths, harnesses }) => {
+      const out: Record<string, number> = {};
+      for (const path of paths) {
+        const root = await checkProject(path).catch(() => null);
+        if (!root) continue;
+        const reads = await Promise.all(
+          projectHarnesses(harnesses).map((h) => readConfig(h, process.env, root)),
+        );
+        out[path] = new Set(reads.flatMap((r) => r.entries.map((e) => e.name))).size;
+      }
+      return out;
+    },
     define: ({ name, def, origin, replace }, context) =>
       serial(async () => {
         const next = clean(def as McpDef);
@@ -146,7 +225,8 @@ export default experimental_defineHostEntry({
           return { changed: true };
         });
       }),
-    login: async ({ harness, name }) => logins.start(harness, name),
+    login: async ({ harness, name, project }) =>
+      logins.start(harness, name, await checked(project)),
     poll: async ({ taskId }) => logins.poll(taskId),
     cancel: async ({ taskId }) => logins.stop(taskId),
   },

@@ -1,12 +1,15 @@
-// MCP Sync — one shared MCP library across the agent providers enabled in bb.
+// MCP Sync — one shared MCP library across the agent providers enabled in bb,
+// plus each project's own servers.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import {
   CHANGED,
   hostContract,
+  PROJECT_HARNESSES,
   rpcContract,
   type Check,
   type Outcome,
+  type ProjectInfo,
   type Provider,
   type Scan,
   type Snapshot,
@@ -35,16 +38,42 @@ const LABELS: Record<Harness, string> = {
   cursor: "Cursor",
 };
 
+const isProjectHarness = (h: Harness) =>
+  (PROJECT_HARNESSES as readonly string[]).includes(h);
+
+/** One list the page can show: the global one or a project's own. */
+interface Scope {
+  key: string;
+  project: (ProjectInfo & { path: string }) | null;
+  scan: Scan | null;
+  checks: Record<string, Check>;
+  checking: Set<Harness>;
+  checkedAt: string | null;
+  error: string | null;
+  generation: number;
+  lastCheck: Promise<void>;
+  started: Promise<void> | null;
+}
+
+const newScope = (key: string, project: Scope["project"]): Scope => ({
+  key,
+  project,
+  scan: null,
+  checks: {},
+  checking: new Set(),
+  checkedAt: null,
+  error: null,
+  generation: 0,
+  lastCheck: Promise.resolve(),
+  started: null,
+});
+
 export default function plugin(bb: BbPluginApi) {
   const host = bb.hosts.experimental_client({ contract: hostContract });
 
   let providers: Provider[] = [];
-  let scan: Scan | null = null;
-  let checks: Record<string, Check> = {};
-  let checking = new Set<Harness>();
-  let checkedAt: string | null = null;
-  let error: string | null = null;
-  let generation = 0;
+  const global = newScope("global", null);
+  const scopes = new Map<string, Scope>([["global", global]]);
   const disposed = new AbortController();
   bb.onDispose(() => disposed.abort());
 
@@ -63,7 +92,8 @@ export default function plugin(bb: BbPluginApi) {
     }),
   );
 
-  const publish = () => bb.realtime.publish(CHANGED, { at: Date.now() });
+  const publish = (scope: Scope) =>
+    bb.realtime.publish(CHANGED, { at: Date.now(), scope: scope.key });
 
   async function hostId() {
     const id = (await bb.sdk.system.config()).primaryHostId;
@@ -95,83 +125,179 @@ export default function plugin(bb: BbPluginApi) {
     return out;
   }
 
-  const harnesses = () =>
+  const allHarnesses = () =>
     providers.flatMap((p) => (p.harness ? [p.harness] : []));
+  const harnessesOf = (scope: Scope) =>
+    scope.project ? allHarnesses().filter(isProjectHarness) : allHarnesses();
+  const where = (scope: Scope) =>
+    scope.project ? { project: scope.project.path } : {};
 
-  async function rescan() {
-    providers = await loadProviders();
-    scan = await host.call(
+  // ------------------------------------------------------------ projects
+
+  let projectCache: { at: number; list: ProjectInfo[] } | null = null;
+  async function listProjects(): Promise<ProjectInfo[]> {
+    if (projectCache && Date.now() - projectCache.at < 30_000)
+      return projectCache.list;
+    const primary = await hostId();
+    const list = (await bb.sdk.projects.list()) as Array<{
+      id: string;
+      name: string;
+      sources?: Array<{
+        type?: string;
+        hostId?: string;
+        path?: string;
+        isDefault?: boolean;
+      }>;
+    }>;
+    const out = list.map((p) => {
+      const local = (p.sources ?? []).filter(
+        (s) => s.type === "local_path" && s.hostId === primary && s.path,
+      );
+      const source = local.find((s) => s.isDefault) ?? local[0];
+      return { id: p.id, name: p.name, path: source?.path ?? null };
+    });
+    projectCache = { at: Date.now(), list: out };
+    return out;
+  }
+
+  /** Finds a project by id, name or folder; "." is the caller's project. */
+  async function findProject(
+    ref: string,
+    ctx?: { projectId?: string | null; cwd?: string | null },
+  ): Promise<ProjectInfo> {
+    const list = await listProjects();
+    const here = ref === "." || ref === "current";
+    if (here && ctx?.projectId) {
+      const hit = list.find((p) => p.id === ctx.projectId);
+      if (hit) return hit;
+    }
+    const folder = here ? ctx?.cwd : ref.startsWith("/") ? ref : null;
+    if (folder) {
+      const hit = list
+        .filter(
+          (p) =>
+            p.path &&
+            (folder === p.path || folder.startsWith(`${p.path.replace(/\/$/, "")}/`)),
+        )
+        .sort((a, b) => b.path!.length - a.path!.length)[0];
+      if (hit) return hit;
+    }
+    if (!here) {
+      const hit =
+        list.find((p) => p.id === ref) ??
+        list.find((p) => p.name.toLowerCase() === ref.toLowerCase());
+      if (hit) return hit;
+    }
+    throw new PluginCliError(
+      here
+        ? "This command is not running inside a bb project."
+        : `No bb project matches "${ref}".`,
+      {
+        code: "project_not_found",
+        hint: "Run `bb mcp-sync projects` to see project names and ids.",
+      },
+    );
+  }
+
+  async function scopeFor(projectId?: string, ctx?: Parameters<typeof findProject>[1]) {
+    if (!projectId) return global;
+    const project = await findProject(projectId, ctx);
+    if (!project.path)
+      throw new Error(`${project.name} has no folder on this machine.`);
+    let scope = scopes.get(project.id);
+    if (!scope) {
+      scope = newScope(project.id, { ...project, path: project.path });
+      scopes.set(project.id, scope);
+    } else scope.project = { ...project, path: project.path };
+    return scope;
+  }
+
+  // ------------------------------------------------------------ state
+
+  async function rescan(scope: Scope) {
+    if (scope === global || !providers.length) providers = await loadProviders();
+    scope.scan = await host.call(
       "scan",
-      { harnesses: harnesses() },
+      { harnesses: harnessesOf(scope), ...where(scope) },
       { hostId: await hostId(), signal: disposed.signal },
     );
   }
 
   /** Re-checks connection status in the background; the page follows along. */
-  function recheck(only?: Harness[]): Promise<void> {
-    const targets = (only ?? harnesses()).filter((h) =>
-      harnesses().includes(h),
+  function recheck(scope: Scope, only?: Harness[]): Promise<void> {
+    const targets = (only ?? harnessesOf(scope)).filter((h) =>
+      harnessesOf(scope).includes(h),
     );
     if (!targets.length) return Promise.resolve();
-    const run = generation;
-    for (const h of targets) checking.add(h);
-    publish();
+    const run = scope.generation;
+    for (const h of targets) scope.checking.add(h);
+    publish(scope);
     return (async () => {
       try {
         const result = await host.call(
           "check",
-          { harnesses: targets },
+          { harnesses: targets, ...where(scope) },
           {
             hostId: await hostId(),
             signal: disposed.signal,
             timeoutMs: 240_000,
           },
         );
-        if (run !== generation) return;
-        checks = { ...checks, ...result };
-        checkedAt = new Date().toISOString();
+        if (run !== scope.generation) return;
+        scope.checks = { ...scope.checks, ...result };
+        scope.checkedAt = new Date().toISOString();
       } catch (cause) {
-        if (run === generation && !disposed.signal.aborted)
+        if (run === scope.generation && !disposed.signal.aborted)
           bb.log.warn(`status check failed: ${String(cause)}`);
       } finally {
-        if (run === generation) {
-          for (const h of targets) checking.delete(h);
-          publish();
+        if (run === scope.generation) {
+          for (const h of targets) scope.checking.delete(h);
+          publish(scope);
         }
       }
     })();
   }
 
-  let lastCheck: Promise<void> = Promise.resolve();
-  async function refresh(only?: Harness[]) {
+  async function refresh(scope: Scope, only?: Harness[]) {
     try {
       if (!only) {
-        generation++;
-        checking = new Set();
+        scope.generation++;
+        scope.checking = new Set();
       }
-      await rescan();
-      error = null;
-      lastCheck = recheck(only);
+      await rescan(scope);
+      scope.error = null;
+      scope.lastCheck = recheck(scope, only);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      scope.error = cause instanceof Error ? cause.message : String(cause);
     }
-    publish();
+    publish(scope);
   }
 
-  const snapshot = (): Snapshot => ({
-    providers,
-    scan,
-    checks,
-    checking: [...checking],
-    checkedAt,
-    error,
+  const snapshot = (scope: Scope): Snapshot => ({
+    project: scope.project
+      ? { id: scope.project.id, name: scope.project.name, path: scope.project.path }
+      : null,
+    providers: scope.project
+      ? providers.filter((p) => p.harness && isProjectHarness(p.harness))
+      : providers,
+    globalOnly: scope.project
+      ? providers.filter((p) => p.harness && !isProjectHarness(p.harness))
+      : [],
+    scan: scope.scan,
+    checks: scope.checks,
+    checking: [...scope.checking],
+    checkedAt: scope.checkedAt,
+    error: scope.error,
   });
 
-  let started: Promise<void> | null = null;
-  const ensureStarted = () => (started ??= refresh());
+  const ensureStarted = async (scope: Scope) => {
+    if (scope !== global) await (global.started ??= refresh(global));
+    await (scope.started ??= refresh(scope));
+  };
 
   // Every change goes through here so the page and statuses stay current.
   async function apply(
+    scope: Scope,
     items: Array<{ item: string; run: () => Promise<unknown> }>,
     affected: Harness[],
   ): Promise<Outcome> {
@@ -187,58 +313,68 @@ export default function plugin(bb: BbPluginApi) {
         });
       }
     }
-    await refresh(affected);
+    await refresh(scope, affected);
+    // A project install can copy from the shared library, so keep it fresh.
+    if (scope !== global && global.started) void rescan(global).catch(() => {});
     return result;
   }
 
-  const call = async <M extends "install" | "remove" | "replace" | "adopt">(
+  const call = async <M extends "install" | "remove" | "replace">(
+    scope: Scope,
     method: M,
     harness: Harness,
     name: string,
   ) =>
     host.call(
       method,
-      { harness, name },
-      {
-        hostId: await hostId(),
-        timeoutMs: 120_000,
-      },
+      { harness, name, ...where(scope) },
+      { hostId: await hostId(), timeoutMs: 120_000 },
     );
 
-  const installed = (harness: Harness, name: string) =>
-    scan?.reads
-      .find((r) => r.harness === harness)
-      ?.entries.some((e) => e.name === name) ?? false;
-
-  const entryOf = (harness: Harness, name: string) =>
-    scan?.reads
+  const entryOf = (scope: Scope, harness: Harness, name: string) =>
+    scope.scan?.reads
       .find((r) => r.harness === harness)
       ?.entries.find((e) => e.name === name);
+  const installed = (scope: Scope, harness: Harness, name: string) =>
+    !!entryOf(scope, harness, name);
 
   const canToggle = (h: Harness) => h !== "cursor";
 
-  const setEnabled = async (harness: Harness, name: string, enabled: boolean) =>
+  const setEnabled = async (
+    scope: Scope,
+    harness: Harness,
+    name: string,
+    enabled: boolean,
+  ) =>
     host.call(
       "setEnabled",
-      { harness, name, enabled },
+      { harness, name, enabled, ...where(scope) },
       { hostId: await hostId(), timeoutMs: 60_000 },
     );
 
-  /** Reads a pasted snippet, adds it to the library and installs it. */
-  async function addServers(input: {
-    text: string;
-    name?: string;
-    harnesses?: Harness[];
-    replace?: boolean;
-  }): Promise<Outcome & { names: string[] }> {
-    await ensureStarted();
+  /** Reads a pasted snippet and installs it (globally or into a project). */
+  async function addServers(
+    scope: Scope,
+    input: {
+      text: string;
+      name?: string;
+      harnesses?: Harness[];
+      replace?: boolean;
+      shared?: boolean;
+    },
+  ): Promise<Outcome & { names: string[] }> {
+    await ensureStarted(scope);
     const servers = parseServerInput(input.text, input.name);
-    const enabled = harnesses();
+    const enabled = harnessesOf(scope);
     const targets = input.harnesses?.length
       ? input.harnesses.filter((h) => enabled.includes(h))
       : enabled;
     if (!targets.length)
-      throw new Error("None of the chosen providers is enabled in bb.");
+      throw new Error(
+        scope.project
+          ? "None of the chosen providers keeps MCP servers per project."
+          : "None of the chosen providers is enabled in bb.",
+      );
     const result: Outcome = { done: [], failed: [] };
     const fail = (item: string, cause: unknown) =>
       result.failed.push({
@@ -246,151 +382,223 @@ export default function plugin(bb: BbPluginApi) {
         error: cause instanceof Error ? cause.message : String(cause),
       });
     for (const server of servers) {
-      try {
-        await host.call(
-          "define",
-          {
-            name: server.name!,
-            def: server.def,
-            origin: targets[0],
-            replace: !!input.replace,
-          },
-          { hostId: await hostId() },
-        );
-      } catch (cause) {
-        fail(server.name!, cause);
-        continue;
-      }
-      for (const h of targets) {
-        const item = `${server.name} → ${LABELS[h]}`;
+      const name = server.name!;
+      if (!scope.project)
         try {
-          if (installed(h, server.name!)) {
-            if (!input.replace) {
-              result.done.push(`${item} (already installed)`);
-              continue;
-            }
-            await call("replace", h, server.name!);
-          } else await call("install", h, server.name!);
+          await host.call(
+            "define",
+            { name, def: server.def, origin: targets[0], replace: !!input.replace },
+            { hostId: await hostId() },
+          );
+        } catch (cause) {
+          fail(name, cause);
+          continue;
+        }
+      for (const h of targets) {
+        const item = `${name} → ${LABELS[h]}`;
+        try {
+          const present = installed(scope, h, name);
+          if (present && !input.replace) {
+            result.done.push(`${item} (already installed)`);
+            continue;
+          }
+          if (!scope.project) {
+            await call(scope, present ? "replace" : "install", h, name);
+          } else {
+            if (present) await call(scope, "remove", h, name);
+            await host.call(
+              "install",
+              {
+                harness: h,
+                name,
+                def: server.def,
+                shared: h === "claude" && !!input.shared,
+                project: scope.project.path,
+              },
+              { hostId: await hostId(), timeoutMs: 120_000 },
+            );
+          }
           result.done.push(item);
         } catch (cause) {
           fail(item, cause);
         }
       }
     }
-    await refresh(targets);
+    await refresh(scope, targets);
     return { ...result, names: servers.map((s) => s.name!) };
   }
 
+  const removeEverywhere = (scope: Scope, name: string, forget: boolean) => {
+    const present = harnessesOf(scope).filter((h) => installed(scope, h, name));
+    return apply(
+      scope,
+      [
+        ...present.map((h) => ({
+          item: LABELS[h],
+          run: () => call(scope, "remove", h, name),
+        })),
+        ...(forget && !scope.project
+          ? [
+              {
+                item: "MCP library",
+                run: async () =>
+                  host.call("forget", { name }, { hostId: await hostId() }),
+              },
+            ]
+          : []),
+      ],
+      present,
+    );
+  };
+
   bb.rpc.register(rpcContract, {
-    snapshot: async () => {
-      await ensureStarted();
-      return snapshot();
+    snapshot: async (input) => {
+      const scope = await scopeFor(input?.project);
+      await ensureStarted(scope);
+      return snapshot(scope);
     },
-    refresh: async () => {
-      await refresh();
-      return snapshot();
+    refresh: async (input) => {
+      const scope = await scopeFor(input?.project);
+      projectCache = null;
+      await refresh(scope);
+      return snapshot(scope);
     },
-    recheck: async ({ harness }) => {
-      await refresh([harness]);
+    projects: async () => {
+      // Counting needs only the provider list, not a full status check.
+      if (!providers.length) providers = await loadProviders();
+      const list = await listProjects();
+      const paths = list.flatMap((p) => (p.path ? [p.path] : []));
+      const counts = paths.length
+        ? await host.call(
+            "counts",
+            { paths, harnesses: allHarnesses() },
+            { hostId: await hostId(), timeoutMs: 60_000 },
+          )
+        : {};
+      return list.map((p) => ({ ...p, count: p.path ? (counts[p.path] ?? 0) : 0 }));
+    },
+    recheck: async ({ harness, project }) => {
+      await refresh(await scopeFor(project), [harness]);
       return null;
     },
-    install: ({ harness, name }) =>
-      apply(
-        [{ item: LABELS[harness], run: () => call("install", harness, name) }],
+    install: async ({ harness, name, project }) => {
+      const scope = await scopeFor(project);
+      return apply(
+        scope,
+        [{ item: LABELS[harness], run: () => call(scope, "install", harness, name) }],
         [harness],
-      ),
-    remove: ({ harness, name }) =>
-      apply(
-        [{ item: LABELS[harness], run: () => call("remove", harness, name) }],
+      );
+    },
+    remove: async ({ harness, name, project }) => {
+      const scope = await scopeFor(project);
+      return apply(
+        scope,
+        [{ item: LABELS[harness], run: () => call(scope, "remove", harness, name) }],
         [harness],
-      ),
-    replace: ({ harness, name }) =>
-      apply(
-        [{ item: LABELS[harness], run: () => call("replace", harness, name) }],
+      );
+    },
+    replace: async ({ harness, name, project }) => {
+      const scope = await scopeFor(project);
+      return apply(
+        scope,
+        [{ item: LABELS[harness], run: () => call(scope, "replace", harness, name) }],
         [harness],
-      ),
+      );
+    },
     adopt: ({ harness, name }) =>
       apply(
-        [{ item: LABELS[harness], run: () => call("adopt", harness, name) }],
+        global,
+        [
+          {
+            item: LABELS[harness],
+            run: async () =>
+              host.call("adopt", { harness, name }, { hostId: await hostId() }),
+          },
+        ],
         [],
       ),
-    installEverywhere: async ({ name }) => {
-      await ensureStarted();
-      const missing = harnesses().filter((h) => !installed(h, name));
+    installEverywhere: async ({ name, project }) => {
+      const scope = await scopeFor(project);
+      await ensureStarted(scope);
+      const missing = harnessesOf(scope).filter((h) => !installed(scope, h, name));
       return apply(
+        scope,
         missing.map((h) => ({
           item: LABELS[h],
-          run: () => call("install", h, name),
+          run: () => call(scope, "install", h, name),
         })),
         missing,
       );
     },
-    installAllMissing: async ({ harness }) => {
-      await ensureStarted();
-      const names = (scan?.library ?? [])
+    installAllMissing: async ({ harness, project }) => {
+      const scope = await scopeFor(project);
+      await ensureStarted(scope);
+      const snap = snapshot(scope);
+      const names = (scope.scan?.library ?? [])
         .map((entry) => entry.name)
-        .filter((name) => !installed(harness, name))
+        .filter((name) => !installed(scope, harness, name))
         // A server switched off everywhere stays out of bulk installs.
-        .filter(
-          (name) => !scan || !harnessesDisabled({ scan } as Snapshot, name),
-        );
+        .filter((name) => !scope.scan || !harnessesDisabled(snap, name));
       return apply(
+        scope,
         names.map((name) => ({
           item: name,
-          run: () => call("install", harness, name),
+          run: () => call(scope, "install", harness, name),
         })),
         [harness],
       );
     },
-    removeEverywhere: async ({ name }) => {
-      await ensureStarted();
-      const present = harnesses().filter((h) => installed(h, name));
+    removeEverywhere: async ({ name, project }) => {
+      const scope = await scopeFor(project);
+      await ensureStarted(scope);
+      return removeEverywhere(scope, name, true);
+    },
+    setEnabled: async ({ harness, name, enabled, project }) => {
+      const scope = await scopeFor(project);
       return apply(
+        scope,
         [
-          ...present.map((h) => ({
-            item: LABELS[h],
-            run: () => call("remove", h, name),
-          })),
           {
-            item: "MCP library",
-            run: async () =>
-              host.call("forget", { name }, { hostId: await hostId() }),
+            item: LABELS[harness],
+            run: () => setEnabled(scope, harness, name, enabled),
           },
         ],
-        present,
+        [harness],
       );
     },
-    setEnabled: ({ harness, name, enabled }) =>
-      apply(
-        [{ item: LABELS[harness], run: () => setEnabled(harness, name, enabled) }],
-        [harness],
-      ),
-    setEnabledEverywhere: async ({ name, enabled }) => {
-      await ensureStarted();
-      const targets = harnesses().filter(
+    setEnabledEverywhere: async ({ name, enabled, project }) => {
+      const scope = await scopeFor(project);
+      await ensureStarted(scope);
+      const targets = harnessesOf(scope).filter(
         (h) =>
           canToggle(h) &&
-          entryOf(h, name) &&
-          entryOf(h, name)!.disabled === enabled,
+          entryOf(scope, h, name) &&
+          entryOf(scope, h, name)!.disabled === enabled,
       );
       return apply(
+        scope,
         targets.map((h) => ({
           item: LABELS[h],
-          run: () => setEnabled(h, name, enabled),
+          run: () => setEnabled(scope, h, name, enabled),
         })),
         targets,
       );
     },
-    add: (input) => addServers(input),
-    login: async (input) =>
-      host.call("login", input, { hostId: await hostId() }),
-    poll: async (input) => {
-      const state = await host.call("poll", input, { hostId: await hostId() });
-      return state;
+    add: async ({ project, ...input }) => addServers(await scopeFor(project), input),
+    login: async ({ harness, name, project }) => {
+      const scope = await scopeFor(project);
+      return host.call(
+        "login",
+        { harness, name, ...where(scope) },
+        { hostId: await hostId() },
+      );
     },
+    poll: async (input) => host.call("poll", input, { hostId: await hostId() }),
     cancel: async (input) =>
       host.call("cancel", input, { hostId: await hostId() }),
   });
+
+  // ------------------------------------------------------------ CLI
 
   const HARNESS_IDS = ["claude", "codex", "antigravity", "gemini", "cursor"] as const;
   const harnessOption = {
@@ -402,20 +610,30 @@ export default function plugin(bb: BbPluginApi) {
     description:
       "Limit to these providers (claude, codex, antigravity, gemini, cursor). Default: every enabled provider.",
   } as const;
+  const projectOption = {
+    type: "string" as const,
+    description:
+      "Work on a project's own servers instead of the global list: a bb project name, id or folder, or `.` for the project this thread runs in. Antigravity has no project servers.",
+  } as const;
   const nameArg = {
     name: "name",
     description: "Server name as shown by `bb mcp-sync list`",
     required: true,
   } as const;
-  const pick = (only: readonly string[] | undefined) => {
-    const enabled = harnesses();
+  const pick = (scope: Scope, only: readonly string[] | undefined) => {
+    const enabled = harnessesOf(scope);
     const wanted = (only ?? []) as Harness[];
     const bad = wanted.filter((h) => !enabled.includes(h));
     if (bad.length)
-      throw new PluginCliError(`Not enabled in bb: ${bad.join(", ")}`, {
-        code: "provider_not_enabled",
-        hint: `Enabled providers: ${enabled.join(", ")}`,
-      });
+      throw new PluginCliError(
+        scope.project
+          ? `No project servers in: ${bad.join(", ")}`
+          : `Not enabled in bb: ${bad.join(", ")}`,
+        {
+          code: "provider_not_enabled",
+          hint: `Usable providers: ${enabled.join(", ")}`,
+        },
+      );
     return wanted.length ? wanted : enabled;
   };
   const report = (result: Outcome, empty: string) => ({
@@ -426,21 +644,39 @@ export default function plugin(bb: BbPluginApi) {
         ...result.failed.map((f) => `✗ ${f.item}: ${f.error}`),
       ].join("\n") || empty,
   });
-  const stateOf = (h: Harness, name: string) => {
-    const entry = entryOf(h, name);
+  const stateOf = (scope: Scope, h: Harness, name: string) => {
+    const entry = entryOf(scope, h, name);
     if (!entry) return "—";
     if (entry.disabled) return "disabled";
-    return checks[h]?.statuses[name]?.state ?? (checking.has(h) ? "checking" : "installed");
+    return (
+      scope.checks[h]?.statuses[name]?.state ??
+      (scope.checking.has(h) ? "checking" : "installed")
+    );
   };
+  const cliScope = async (
+    project: string | undefined,
+    ctx: { projectId?: string | null; cwd?: string | null },
+  ) => {
+    const scope = await scopeFor(project, ctx);
+    await ensureStarted(scope);
+    return scope;
+  };
+  const scopeLabel = (scope: Scope) =>
+    scope.project ? ` in ${scope.project.name}` : "";
 
   /** Runs each provider's browser sign-in and waits for it to finish. */
-  async function signIn(name: string, targets: Harness[], signal?: AbortSignal) {
+  async function signIn(
+    scope: Scope,
+    name: string,
+    targets: Harness[],
+    signal?: AbortSignal,
+  ) {
     const lines: string[] = [];
     let failed = false;
     for (const h of targets) {
       let state = await host.call(
         "login",
-        { harness: h, name },
+        { harness: h, name, ...where(scope) },
         { hostId: await hostId() },
       );
       if (state.url) lines.push(`${LABELS[h]}: if no browser opened, visit ${state.url}`);
@@ -460,7 +696,7 @@ export default function plugin(bb: BbPluginApi) {
         lines.push(`✗ ${LABELS[h]}: ${state.message}`);
       }
     }
-    await refresh(targets);
+    await refresh(scope, targets);
     return { failed, lines };
   }
 
@@ -468,35 +704,70 @@ export default function plugin(bb: BbPluginApi) {
     defineCli({
       name: "mcp-sync",
       summary:
-        "Install, sign in, disable or remove MCP servers in every agent provider enabled in bb at once",
+        "Install, sign in, disable or remove MCP servers in every agent provider enabled in bb at once, globally or per project",
       commands: {
         list: cliCommand({
           summary: "Every MCP server and its state per enabled provider",
           options: {
             json: { type: "boolean", description: "Print the full snapshot as JSON" },
+            project: projectOption,
           },
-          async run(input) {
-            await ensureStarted();
+          async run(input, ctx) {
+            const scope = await cliScope(input.options.project, ctx);
             if (input.options.json)
-              return { exitCode: 0, stdout: JSON.stringify(snapshot()) };
-            const hs = harnesses();
+              return { exitCode: 0, stdout: JSON.stringify(snapshot(scope)) };
+            const hs = harnessesOf(scope);
             const names = new Set([
-              ...(scan?.library ?? []).map((e) => e.name),
-              ...(scan?.reads ?? []).flatMap((r) => r.entries.map((e) => e.name)),
+              ...(scope.scan?.library ?? []).map((e) => e.name),
+              ...(scope.scan?.reads ?? []).flatMap((r) => r.entries.map((e) => e.name)),
             ]);
             const lines = [...names].sort().map((name) => {
-              const cells = hs.map((h) => `${LABELS[h]}: ${stateOf(h, name)}`);
+              const cells = hs.map((h) => {
+                const shared = entryOf(scope, h, name)?.shared ? " (.mcp.json)" : "";
+                return `${LABELS[h]}: ${stateOf(scope, h, name)}${shared}`;
+              });
               return `${name}  ${cells.join(" | ")}`;
             });
             return {
               exitCode: 0,
-              stdout: lines.length ? lines.join("\n") : "No MCP servers yet.",
+              stdout: lines.length
+                ? lines.join("\n")
+                : scope.project
+                  ? `${scope.project.name} has no MCP servers of its own.`
+                  : "No MCP servers yet.",
+            };
+          },
+        }),
+        projects: cliCommand({
+          summary: "bb projects on this machine and how many MCP servers each keeps",
+          options: {},
+          async run() {
+            if (!providers.length) providers = await loadProviders();
+            projectCache = null;
+            const list = await listProjects();
+            const paths = list.flatMap((p) => (p.path ? [p.path] : []));
+            const counts = paths.length
+              ? await host.call(
+                  "counts",
+                  { paths, harnesses: allHarnesses() },
+                  { hostId: await hostId(), timeoutMs: 60_000 },
+                )
+              : {};
+            return {
+              exitCode: 0,
+              stdout:
+                list
+                  .map(
+                    (p) =>
+                      `${p.name}  ${p.id}  ${p.path ?? "(no folder here)"}  ${p.path ? `${counts[p.path] ?? 0} servers` : ""}`,
+                  )
+                  .join("\n") || "No projects.",
             };
           },
         }),
         add: cliCommand({
           summary:
-            "Add a server from an install snippet and install it into every enabled provider",
+            "Add a server from an install snippet and install it into every enabled provider (or one project)",
           positionals: [
             {
               name: "name",
@@ -514,6 +785,12 @@ export default function plugin(bb: BbPluginApi) {
                 "What the server's docs say to install: a JSON block ({\"mcpServers\": …} or one server), a Codex [mcp_servers.x] table, a `claude mcp add …` / `codex mcp add …` line, a command such as `npx -y pkg`, or a server URL. Use --config-stdin when it holds API keys.",
             },
             harness: harnessOption,
+            project: projectOption,
+            shared: {
+              type: "boolean",
+              description:
+                "With --project: put Claude Code's copy in the repo's .mcp.json (committed, shared with the team) instead of this machine only",
+            },
             replace: {
               type: "boolean",
               description:
@@ -521,25 +798,29 @@ export default function plugin(bb: BbPluginApi) {
             },
           },
           async run(input, ctx) {
-            const result = await addServers({
+            const scope = await cliScope(input.options.project, ctx);
+            const targets = pick(scope, input.options.harness);
+            const result = await addServers(scope, {
               text: input.options.config,
               name: input.positionals.name ?? undefined,
-              harnesses: pick(input.options.harness),
+              harnesses: targets,
               replace: input.options.replace,
+              shared: input.options.shared,
             });
             await Promise.race([
-              lastCheck,
+              scope.lastCheck,
               new Promise((r) => setTimeout(r, 180_000)),
               new Promise((r) => ctx.signal?.addEventListener("abort", r, { once: true })),
             ]);
             const status = result.names.map((name) => {
-              const cells = pick(input.options.harness).map(
-                (h) => `${LABELS[h]}: ${stateOf(h, name)}`,
+              const cells = targets.map(
+                (h) => `${LABELS[h]}: ${stateOf(scope, h, name)}`,
               );
-              return `${name}  ${cells.join(" | ")}`;
+              return `${name}${scopeLabel(scope)}  ${cells.join(" | ")}`;
             });
+            const flag = scope.project ? ` --project ${scope.project.id}` : "";
             const needLogin = result.names.filter((name) =>
-              harnesses().some((h) => stateOf(h, name) === "auth"),
+              harnessesOf(scope).some((h) => stateOf(scope, h, name) === "auth"),
             );
             const out = report(result, "Nothing to add.");
             return {
@@ -549,27 +830,29 @@ export default function plugin(bb: BbPluginApi) {
                 "",
                 ...status,
                 ...needLogin.map(
-                  (name) => `Needs sign-in: run \`bb mcp-sync login ${name}\``,
+                  (name) => `Needs sign-in: run \`bb mcp-sync login ${name}${flag}\``,
                 ),
               ].join("\n"),
             };
           },
         }),
         install: cliCommand({
-          summary: "Install a known server into providers that lack it",
+          summary:
+            "Install a known server into providers that lack it; with --project, copies a global server into the project",
           positionals: [nameArg],
-          options: { harness: harnessOption },
-          async run(input) {
-            await ensureStarted();
+          options: { harness: harnessOption, project: projectOption },
+          async run(input, ctx) {
+            const scope = await cliScope(input.options.project, ctx);
             const name = input.positionals.name;
-            const targets = pick(input.options.harness).filter(
-              (h) => !installed(h, name),
+            const targets = pick(scope, input.options.harness).filter(
+              (h) => !installed(scope, h, name),
             );
             return report(
               await apply(
+                scope,
                 targets.map((h) => ({
-                  item: LABELS[h],
-                  run: () => call("install", h, name),
+                  item: `${LABELS[h]}${scopeLabel(scope)}`,
+                  run: () => call(scope, "install", h, name),
                 })),
                 targets,
               ),
@@ -581,24 +864,24 @@ export default function plugin(bb: BbPluginApi) {
           summary:
             "Sign in to a remote server in each provider (opens the browser and waits up to 5 minutes)",
           positionals: [nameArg],
-          options: { harness: harnessOption },
+          options: { harness: harnessOption, project: projectOption },
           async run(input, ctx) {
-            await ensureStarted();
+            const scope = await cliScope(input.options.project, ctx);
             const name = input.positionals.name;
             // Wait for a running status check so only real sign-ins start.
-            if (checking.size)
+            if (scope.checking.size)
               await Promise.race([
-                lastCheck,
+                scope.lastCheck,
                 new Promise((r) => setTimeout(r, 180_000)),
               ]);
             const explicit = !!input.options.harness?.length;
-            const targets = pick(input.options.harness).filter((h) => {
-              const entry = entryOf(h, name);
+            const targets = pick(scope, input.options.harness).filter((h) => {
+              const entry = entryOf(scope, h, name);
               return (
                 entry &&
                 !entry.disabled &&
                 entry.summary?.transport !== "stdio" &&
-                (explicit || stateOf(h, name) === "auth")
+                (explicit || stateOf(scope, h, name) === "auth")
               );
             });
             if (!targets.length)
@@ -606,23 +889,30 @@ export default function plugin(bb: BbPluginApi) {
                 exitCode: 0,
                 stdout: `${name} needs no sign-in in the chosen providers (it is missing, local, or already connected).`,
               };
-            const { failed, lines } = await signIn(name, targets, ctx.signal);
+            const { failed, lines } = await signIn(scope, name, targets, ctx.signal);
             return { exitCode: failed ? 1 : 0, stdout: lines.join("\n") };
           },
         }),
         disable: cliCommand({
           summary: "Turn a server off without removing it",
           positionals: [nameArg],
-          options: { harness: harnessOption },
-          async run(input) {
-            await ensureStarted();
+          options: { harness: harnessOption, project: projectOption },
+          async run(input, ctx) {
+            const scope = await cliScope(input.options.project, ctx);
             const name = input.positionals.name;
-            const targets = pick(input.options.harness).filter(
-              (h) => canToggle(h) && entryOf(h, name) && !entryOf(h, name)!.disabled,
+            const targets = pick(scope, input.options.harness).filter(
+              (h) =>
+                canToggle(h) &&
+                entryOf(scope, h, name) &&
+                !entryOf(scope, h, name)!.disabled,
             );
             return report(
               await apply(
-                targets.map((h) => ({ item: LABELS[h], run: () => setEnabled(h, name, false) })),
+                scope,
+                targets.map((h) => ({
+                  item: LABELS[h],
+                  run: () => setEnabled(scope, h, name, false),
+                })),
                 targets,
               ),
               "Nothing to disable.",
@@ -632,16 +922,20 @@ export default function plugin(bb: BbPluginApi) {
         enable: cliCommand({
           summary: "Turn a disabled server back on",
           positionals: [nameArg],
-          options: { harness: harnessOption },
-          async run(input) {
-            await ensureStarted();
+          options: { harness: harnessOption, project: projectOption },
+          async run(input, ctx) {
+            const scope = await cliScope(input.options.project, ctx);
             const name = input.positionals.name;
-            const targets = pick(input.options.harness).filter(
-              (h) => canToggle(h) && entryOf(h, name)?.disabled,
+            const targets = pick(scope, input.options.harness).filter(
+              (h) => canToggle(h) && entryOf(scope, h, name)?.disabled,
             );
             return report(
               await apply(
-                targets.map((h) => ({ item: LABELS[h], run: () => setEnabled(h, name, true) })),
+                scope,
+                targets.map((h) => ({
+                  item: LABELS[h],
+                  run: () => setEnabled(scope, h, name, true),
+                })),
                 targets,
               ),
               "Nothing to enable.",
@@ -650,31 +944,27 @@ export default function plugin(bb: BbPluginApi) {
         }),
         remove: cliCommand({
           summary:
-            "Remove a server from providers; without --harness also from the shared library",
+            "Remove a server from providers; without --harness or --project also from the shared library",
           positionals: [nameArg],
-          options: { harness: harnessOption },
-          async run(input) {
-            await ensureStarted();
+          options: { harness: harnessOption, project: projectOption },
+          async run(input, ctx) {
+            const scope = await cliScope(input.options.project, ctx);
             const name = input.positionals.name;
-            const everywhere = !input.options.harness?.length;
-            const targets = pick(input.options.harness).filter((h) => installed(h, name));
+            if (!input.options.harness?.length)
+              return report(
+                await removeEverywhere(scope, name, true),
+                "Nothing to remove.",
+              );
+            const targets = pick(scope, input.options.harness).filter((h) =>
+              installed(scope, h, name),
+            );
             return report(
               await apply(
-                [
-                  ...targets.map((h) => ({
-                    item: LABELS[h],
-                    run: () => call("remove", h, name),
-                  })),
-                  ...(everywhere
-                    ? [
-                        {
-                          item: "shared library",
-                          run: async () =>
-                            host.call("forget", { name }, { hostId: await hostId() }),
-                        },
-                      ]
-                    : []),
-                ],
+                scope,
+                targets.map((h) => ({
+                  item: LABELS[h],
+                  run: () => call(scope, "remove", h, name),
+                })),
                 targets,
               ),
               "Nothing to remove.",

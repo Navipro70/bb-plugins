@@ -1,7 +1,7 @@
 {
   "name": "bb-plugin-mcp-sync",
-  "version": "0.1.3",
-  "description": "One shared MCP list for the agent providers enabled in bb: add a server everywhere from its install snippet, and sign in, disable or remove it in one click.",
+  "version": "0.1.4",
+  "description": "One shared MCP list for the agent providers enabled in bb, plus each project's own servers: add a server everywhere from its install snippet, and sign in, disable or remove it in one click.",
   "type": "module",
   "license": "MIT",
   "author": {
@@ -30,7 +30,7 @@
   },
   "bb": {
     "name": "MCP Sync",
-    "description": "One shared MCP list for the agent providers enabled in bb: add a server everywhere from its install snippet, and sign in, disable or remove it in one click.",
+    "description": "One shared MCP list for the agent providers enabled in bb, plus each project's own servers: add a server everywhere from its install snippet, and sign in, disable or remove it in one click.",
     "branding": {
       "icon": "./assets/icon.svg"
     },

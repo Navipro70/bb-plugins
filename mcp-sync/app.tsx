@@ -8,7 +8,13 @@ import {
   useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import type { Login, Outcome, Provider, Snapshot } from "./src/contract";
+import type {
+  Login,
+  Outcome,
+  ProjectInfo,
+  Provider,
+  Snapshot,
+} from "./src/contract";
 import type { rpcContract } from "./server";
 import type { Harness } from "./src/defs";
 import {
@@ -33,8 +39,61 @@ type ActiveProvider = Provider & { harness: Harness };
 
 // ------------------------------------------------------------------ data
 
-function useMcpSync() {
+/** Methods that act on one list: the global one or a project's own. */
+const SCOPED = new Set([
+  "snapshot",
+  "refresh",
+  "recheck",
+  "install",
+  "remove",
+  "replace",
+  "installEverywhere",
+  "installAllMissing",
+  "removeEverywhere",
+  "setEnabled",
+  "setEnabledEverywhere",
+  "add",
+  "login",
+]);
+
+/** The RPC client, with `project` added to every call that takes it. */
+function useScopedRpc(project: string | null): Rpc {
   const rpc = useRpc<typeof rpcContract>();
+  return useMemo(() => {
+    if (!project) return rpc;
+    const call = (method: string, input?: unknown) =>
+      (rpc.call as (m: string, i?: unknown) => Promise<unknown>)(
+        method,
+        SCOPED.has(method)
+          ? { ...((input as Record<string, unknown> | null | undefined) ?? {}), project }
+          : input,
+      );
+    return Object.assign(Object.create(rpc) as Rpc, { call }) as Rpc;
+  }, [rpc, project]);
+}
+
+type ProjectRow = ProjectInfo & { count: number };
+
+/** bb projects on this machine with how many MCP servers each keeps. */
+function useProjects() {
+  const rpc = useRpc<typeof rpcContract>();
+  const [projects, setProjects] = useState<ProjectRow[] | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setProjects(await rpc.call("projects", null));
+    } catch {
+      setProjects((p) => p ?? []);
+    }
+  }, [rpc]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  useRealtime("mcp-sync-changed", () => void load());
+  return projects;
+}
+
+function useMcpSync(project: string | null) {
+  const rpc = useScopedRpc(project);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const version = useRef(0);
@@ -42,7 +101,7 @@ function useMcpSync() {
     async (refresh = false) => {
       const mine = ++version.current;
       try {
-        const next = await rpc.call(refresh ? "refresh" : "snapshot");
+        const next = await rpc.call(refresh ? "refresh" : "snapshot", null);
         if (mine === version.current) {
           setSnapshot(next);
           setLoadError(null);
@@ -265,6 +324,8 @@ interface Ctx {
   note: ReturnType<typeof useActions>["note"];
   logins: ReturnType<typeof useLogins>;
   providers: ActiveProvider[];
+  /** Set on a project's page: its servers, not the global list. */
+  project: ProjectInfo | null;
 }
 
 /** Cursor keeps on/off state in its own app, so it has no toggle here. */
@@ -423,7 +484,9 @@ function MatrixCell({ ctx, row, cell }: { ctx: Ctx; row: Row; cell: Cell }) {
           cell.state === "failed" && "text-red-600 dark:text-red-400",
         )}
       >
-        {STATE_STYLE[cell.state].label}
+        {cell.message.startsWith("Not approved")
+          ? "Not approved"
+          : STATE_STYLE[cell.state].label}
       </span>
       {cell.differs ? (
         <span title={OWN_SETUP_HINT}>
@@ -469,6 +532,11 @@ function RowDetails({ ctx, row }: { ctx: Ctx; row: Row }) {
                     · own setup
                   </span>
                 ) : null}
+                {cell.shared ? (
+                  <span title="Kept in the repository's .mcp.json, so everyone who clones it gets it">
+                    · in repo (.mcp.json)
+                  </span>
+                ) : null}
               </span>
               <span className="flex items-center gap-1">
                 {!installed && lib ? (
@@ -493,7 +561,13 @@ function RowDetails({ ctx, row }: { ctx: Ctx; row: Row }) {
                 ) : null}
                 {cell.differs ? (
                   <>
-                    <span title="Replace this provider's copy with the shared setup">
+                    <span
+                      title={
+                        ctx.project
+                          ? "Reinstall this copy the way the other providers in this project run it"
+                          : "Replace this provider's copy with the shared setup"
+                      }
+                    >
                       <Button
                         variant="ghost"
                         size="sm"
@@ -507,9 +581,10 @@ function RowDetails({ ctx, row }: { ctx: Ctx; row: Row }) {
                           )
                         }
                       >
-                        Use shared setup
+                        {ctx.project ? "Match the others" : "Use shared setup"}
                       </Button>
                     </span>
+                    {ctx.project ? null : (
                     <span title="Make this copy the setup new installs use">
                       <Button
                         variant="ghost"
@@ -530,6 +605,7 @@ function RowDetails({ ctx, row }: { ctx: Ctx; row: Row }) {
                         Share this setup
                       </Button>
                     </span>
+                    )}
                   </>
                 ) : null}
                 {installed ? (
@@ -1069,17 +1145,44 @@ function ProviderView({
 
 // ------------------------------------------------------------------ add
 
-const AGENT_PROMPT = (link: string) =>
-  `Install the MCP server described at ${link} into every agent provider I use in bb. ` +
-  "Follow the mcp-sync skill: read the install instructions on that page, run `bb mcp-sync add` with the snippet they give " +
-  "(ask me for any API key it needs and pass it with --config-stdin), then run `bb mcp-sync login <name>` if it needs a sign-in.";
+const AGENT_PROMPT = (link: string, project: ProjectInfo | null) =>
+  project
+    ? `Install the MCP server described at ${link} for the ${project.name} project only, in every agent provider I use in bb. ` +
+      `Follow the mcp-sync skill: read the install instructions on that page, run \`bb mcp-sync add --project ${project.id}\` with the snippet they give ` +
+      `(ask me for any API key it needs and pass it with --config-stdin), then run \`bb mcp-sync login <name> --project ${project.id}\` if it needs a sign-in.`
+    : `Install the MCP server described at ${link} into every agent provider I use in bb. ` +
+      "Follow the mcp-sync skill: read the install instructions on that page, run `bb mcp-sync add` with the snippet they give " +
+      "(ask me for any API key it needs and pass it with --config-stdin), then run `bb mcp-sync login <name>` if it needs a sign-in.";
+
+/** On a project page: servers from the global list that can be copied in. */
+function useGlobalNames(enabled: boolean, have: Set<string>) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [names, setNames] = useState<string[]>([]);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    void rpc
+      .call("snapshot", null)
+      .then((snap) => {
+        if (live) setNames((snap.scan?.library ?? []).map((l) => l.name));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [rpc, enabled]);
+  return names.filter((n) => !have.has(n));
+}
 
 function AddPanel({
   ctx,
+  have,
   onDone,
   onClose,
 }: {
   ctx: Ctx;
+  /** Names already in this list. */
+  have: Set<string>;
   onDone: (name: string) => void;
   onClose: () => void;
 }) {
@@ -1087,6 +1190,9 @@ function AddPanel({
   const [text, setText] = useState("");
   const [name, setName] = useState("");
   const [link, setLink] = useState("");
+  const [shared, setShared] = useState(false);
+  const [copy, setCopy] = useState("");
+  const globalNames = useGlobalNames(!!ctx.project, have);
   const [targets, setTargets] = useState<Harness[]>(() =>
     ctx.providers.map((p) => p.harness),
   );
@@ -1101,6 +1207,9 @@ function AddPanel({
           text,
           ...(name.trim() ? { name: name.trim() } : {}),
           harnesses: targets,
+          ...(ctx.project && shared && targets.includes("claude")
+            ? { shared: true }
+            : {}),
         });
         if (result.names.length && !result.failed.length) {
           setText("");
@@ -1112,13 +1221,34 @@ function AddPanel({
       "Added. Status checks are running; sign in where it asks.",
     );
   const askAgent = (url: string) => {
-    navigate.toCompose({ initialPrompt: AGENT_PROMPT(url), focusPrompt: true });
+    navigate.toCompose({
+      initialPrompt: AGENT_PROMPT(url, ctx.project),
+      focusPrompt: true,
+      ...(ctx.project ? { projectId: ctx.project.id } : {}),
+    });
     onClose();
   };
+  const copyIn = () =>
+    void ctx.run(
+      "copy",
+      async () => {
+        const result = await ctx.rpc.call("installEverywhere", { name: copy });
+        if (!result.failed.length) {
+          onDone(copy);
+          setCopy("");
+        }
+        return result;
+      },
+      `${copy} added to ${ctx.project?.name ?? "this project"}`,
+    );
   return (
     <div className="mt-4 space-y-3 rounded-lg border border-border bg-card p-4">
       <div className="flex items-center gap-2">
-        <h2 className="text-sm font-medium">Add an MCP server</h2>
+        <h2 className="text-sm font-medium">
+          {ctx.project
+            ? `Add an MCP server to ${ctx.project.name}`
+            : "Add an MCP server"}
+        </h2>
         <span className="flex-1" />
         <button
           className="text-muted-foreground"
@@ -1179,6 +1309,19 @@ function AddPanel({
             {p.displayName}
           </label>
         ))}
+        {ctx.project && targets.includes("claude") ? (
+          <label
+            className="flex items-center gap-1.5 text-sm text-muted-foreground"
+            title="Claude Code's copy goes into the repository's .mcp.json, so everyone who clones it gets the server. Leave off to keep it on this machine only."
+          >
+            <input
+              type="checkbox"
+              checked={shared}
+              onChange={(e) => setShared(e.target.checked)}
+            />
+            Share via the repo (.mcp.json)
+          </label>
+        ) : null}
         <span className="flex-1" />
         <Button
           size="sm"
@@ -1194,6 +1337,34 @@ function AddPanel({
             : `Add to ${targets.length}`}
         </Button>
       </div>
+      {ctx.project && globalNames.length ? (
+        <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+          <span className="text-xs text-muted-foreground">
+            Or copy one from your global list:
+          </span>
+          <select
+            value={copy}
+            onChange={(e) => setCopy(e.target.value)}
+            aria-label="Global server to copy"
+            className="h-8 rounded-md border border-border bg-background px-2 text-sm"
+          >
+            <option value="">Choose a server…</option>
+            {globalNames.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!copy || ctx.busy.has("copy")}
+            onClick={copyIn}
+          >
+            Copy into {ctx.project.name}
+          </Button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
         <span className="text-xs text-muted-foreground">
           Only have a docs link?
@@ -1222,8 +1393,91 @@ function AddPanel({
 
 // ------------------------------------------------------------------ page
 
-function McpSyncPage() {
-  const { rpc, snapshot, loadError, load } = useMcpSync();
+/** `project/<id>` opens a project's own servers; anything else the global list. */
+const projectFromSubPath = (subPath: string) => {
+  const match = /^project\/([^/]+)/.exec(subPath);
+  return match ? decodeURIComponent(match[1]) : null;
+};
+
+const PANEL = "mcp";
+
+/** Switches between the global list and each project's own servers. */
+function ScopeBar({ current }: { current: string | null }) {
+  const navigate = useBbNavigate();
+  const projects = useProjects();
+  const go = (id: string | null) =>
+    navigate.toPluginPanel(PANEL, { subPath: id ? `project/${id}` : "" });
+  const withServers = (projects ?? []).filter(
+    (p) => p.path && (p.count > 0 || p.id === current),
+  );
+  const others = (projects ?? []).filter(
+    (p) => p.path && p.count === 0 && p.id !== current,
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Which servers">
+      <ScopeChip active={!current} onClick={() => go(null)}>
+        <Icon name="mcp-sync-globe" className="size-3.5" />
+        Global
+      </ScopeChip>
+      {withServers.map((p) => (
+        <ScopeChip key={p.id} active={p.id === current} onClick={() => go(p.id)}>
+          <Icon name="mcp-sync-folder" className="size-3.5" />
+          {p.name}
+          <span className="text-xs text-muted-foreground">{p.count}</span>
+        </ScopeChip>
+      ))}
+      {others.length ? (
+        <select
+          value=""
+          onChange={(e) => e.target.value && go(e.target.value)}
+          aria-label="Open another project"
+          className="h-7 rounded-full border border-dashed border-border bg-transparent px-2 text-xs text-muted-foreground"
+        >
+          <option value="">Another project…</option>
+          {others.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      ) : null}
+    </div>
+  );
+}
+
+function ScopeChip({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={cn(
+        "flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-sm",
+        active
+          ? "border-foreground bg-foreground text-background [&_span]:text-background/70"
+          : "border-border text-muted-foreground [@media(hover:hover)]:hover:text-foreground",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+function McpSyncPage({ subPath }: { subPath: string }) {
+  const projectId = projectFromSubPath(subPath);
+  return <ScopedPage key={projectId ?? "global"} projectId={projectId} />;
+}
+
+function ScopedPage({ projectId }: { projectId: string | null }) {
+  const { rpc, snapshot, loadError, load } = useMcpSync(projectId);
   const actions = useActions(rpc);
   const logins = useLogins(rpc, actions.note);
   const [tab, setTab] = useState<"all" | Harness>("all");
@@ -1243,15 +1497,20 @@ function McpSyncPage() {
     note: actions.note,
     logins,
     providers,
+    project: snapshot?.project ?? null,
   };
+  const project = snapshot?.project ?? null;
   const [adding, setAdding] = useState(false);
   const checking = (snapshot?.checking.length ?? 0) > 0;
   const libraryCount = rows.filter((r) => r.library).length;
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto box-border w-full max-w-6xl px-4 pb-8 pt-3 md:px-6 md:pt-5">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-xl font-semibold">MCP servers</h1>
+        <ScopeBar current={projectId} />
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <h1 className="text-xl font-semibold">
+            {projectId ? `${project?.name ?? "Project"} MCP servers` : "MCP servers"}
+          </h1>
           <span className="text-sm text-muted-foreground">{libraryCount}</span>
           <span className="flex-1" />
           {checking ? (
@@ -1274,15 +1533,36 @@ function McpSyncPage() {
           </Button>
         </div>
 
-        <p className="mt-1 text-sm text-muted-foreground">
-          One shared library for{" "}
-          {providers.map((p) => p.displayName).join(", ") || "your providers"}.
-          Credentials in env and headers travel with a server; OAuth sign-ins
-          are per provider.
-        </p>
+        {projectId ? (
+          <p className="mt-1 text-sm text-muted-foreground">
+            Servers only agents working in{" "}
+            <span className="font-mono text-xs">{project?.path ?? "this project"}</span>{" "}
+            load, on top of the global list. Claude Code keeps them in
+            ~/.claude.json for this folder (or the repo's .mcp.json), Codex in
+            .codex/config.toml.
+            {snapshot?.globalOnly.length
+              ? ` ${snapshot.globalOnly.map((p) => p.displayName).join(", ")} ${snapshot.globalOnly.length > 1 ? "have" : "has"} no project servers, so ${snapshot.globalOnly.length > 1 ? "they are" : "it is"} not shown.`
+              : ""}
+          </p>
+        ) : (
+          <p className="mt-1 text-sm text-muted-foreground">
+            One shared library for{" "}
+            {providers.map((p) => p.displayName).join(", ") || "your providers"}.
+            Credentials in env and headers travel with a server; OAuth sign-ins
+            are per provider.
+          </p>
+        )}
+        {snapshot?.scan?.reads
+          .filter((r) => r.issue && r.entries.length)
+          .map((r) => (
+            <p key={r.harness} className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+              {providers.find((p) => p.harness === r.harness)?.displayName}: {r.issue}
+            </p>
+          ))}
         {adding && providers.length ? (
           <AddPanel
             ctx={ctx}
+            have={new Set(rows.map((r) => r.name))}
             onDone={(name) => {
               setAdding(false);
               setTab("all");
@@ -1361,6 +1641,12 @@ function McpSyncPage() {
         <div className="mt-4">
           {!snapshot ? (
             <EmptyState>Reading MCP configurations…</EmptyState>
+          ) : projectId && !rows.length ? (
+            <EmptyState>
+              {project?.name ?? "This project"} has no MCP servers of its own.
+              Use Add MCP to give its agents one, or copy one in from the
+              global list.
+            </EmptyState>
           ) : !providers.length ? (
             <EmptyState>
               None of the enabled providers keeps an MCP config this plugin can
@@ -1432,6 +1718,32 @@ function Count({ children }: { children: ReactNode }) {
   return <span className="text-xs text-muted-foreground">{children}</span>;
 }
 
+/** On a project's New thread page: how many servers it keeps, and a way in. */
+function ProjectMcpSection({ projectId }: { projectId: string | null }) {
+  const navigate = useBbNavigate();
+  const projects = useProjects();
+  if (!projectId) return null;
+  const project = projects?.find((p) => p.id === projectId);
+  if (!project?.path) return null;
+  return (
+    <button
+      onClick={() =>
+        navigate.toPluginPanel(PANEL, { subPath: `project/${projectId}` })
+      }
+      className="flex w-full items-center gap-2 rounded-md border border-border px-3 py-2 text-left text-sm text-muted-foreground [@media(hover:hover)]:hover:bg-muted/50 [@media(hover:hover)]:hover:text-foreground"
+    >
+      <Icon name="mcp-sync-plug" className="size-4" />
+      <span className="flex-1">
+        {project.count
+          ? `${project.count} MCP server${project.count === 1 ? "" : "s"} only for ${project.name}`
+          : `No MCP servers only for ${project.name}`}
+      </span>
+      <span className="text-xs">{project.count ? "Manage" : "Add"}</span>
+      <Icon name="ChevronRight" className="size-3.5" />
+    </button>
+  );
+}
+
 export default definePluginApp((app) => {
   app.contentScripts.register({
     id: "quiet-sign-in-warnings",
@@ -1458,7 +1770,12 @@ export default definePluginApp((app) => {
     id: "mcp-sync",
     title: "MCP Sync",
     icon: "mcp-sync-plug",
-    path: "mcp",
+    path: PANEL,
     component: McpSyncPage,
+  });
+  app.slots.homepageSection({
+    id: "project-mcp",
+    title: "Project MCP servers",
+    component: ProjectMcpSection,
   });
 });

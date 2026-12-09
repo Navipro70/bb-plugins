@@ -173,6 +173,8 @@ describe("view model", () => {
     mirrorOf: null,
   });
   const snapshot: Snapshot = {
+    project: null,
+    globalOnly: [],
     providers: [
       {
         providerId: "claude-code",

@@ -18,7 +18,10 @@ disabled, or not installed.
 - **Sign in** opens the provider's own browser sign-in for a remote server
   (Claude Code and Codex); **Sign in to N** walks through all of them.
 - **For agents**: a skill and `bb mcp-sync add / login / disable / remove`,
-  so "install this MCP" from any agent lands in every provider.
+  so "install this MCP" from any agent lands in every provider, or in one
+  project with `--project`.
+- **Project servers**: switch to one project's own MCP servers and manage
+  them the same way; its New thread page shows how many it has.
 - **Quiet threads**: hides bb's "MCP server … needs you to sign in again"
   rows in thread timelines (a setting turns this off).
 
