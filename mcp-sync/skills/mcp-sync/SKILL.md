@@ -34,7 +34,8 @@ only.
 5. For a server that needs a sign-in, run `bb mcp-sync login <name>`. It opens
    the browser for each provider in turn and waits up to 5 minutes per
    provider; tell the user to finish the sign-in there. Antigravity has no
-   sign-in command: the user signs in from its Agent panel → MCP Servers.
+   sign-in command: on macOS the login opens `agy` in Terminal, and the user
+   types `/mcp`, picks the server and chooses Sign in.
 6. Tell the user the server is ready in which providers. New threads pick it
    up; a running thread needs a restart.
 

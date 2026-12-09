@@ -1,5 +1,8 @@
 // Connection status per harness. Claude Code and Codex report what they know
 // themselves; everything else is verified with an MCP handshake.
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fingerprint, type Harness, type McpDef } from "./defs";
 import { run, type ConfigEntry } from "./config";
 import { mapLimit, probeDef, status, type Status } from "./probe";
@@ -182,6 +185,54 @@ async function checkCodex(
   return { statuses, externals: [], error: null };
 }
 
+/**
+ * Names of Antigravity's saved MCP sign-ins, lowercased. Its CLI keeps them in
+ * the macOS keychain, or in `mcp_oauth_tokens.json` when a token is too big.
+ * Only item names are read, never the secrets.
+ */
+export async function antigravitySignIns(
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const found: string[] = [];
+  for (const dir of ["antigravity-cli", "antigravity"]) {
+    try {
+      const parsed: unknown = JSON.parse(
+        await readFile(
+          join(homedir(), ".gemini", dir, "mcp_oauth_tokens.json"),
+          "utf8",
+        ),
+      );
+      if (parsed && typeof parsed === "object")
+        found.push(...Object.keys(parsed).map((k) => k.toLowerCase()));
+    } catch {
+      /* No file-based sign-ins. */
+    }
+  }
+  if (process.platform === "darwin") {
+    const out = await run("security", ["dump-keychain"], {
+      timeoutMs: 10_000,
+      signal,
+    });
+    for (const m of out.stdout.matchAll(
+      /"(?:svce|acct)"<blob>="([^"]*mcp[^"]*)"/gi,
+    ))
+      if (!/codex mcp credentials/i.test(m[1])) found.push(m[1].toLowerCase());
+  }
+  return found;
+}
+
+export function hasAntigravitySignIn(saved: string[], name: string): boolean {
+  const key = name.toLowerCase();
+  return saved.some(
+    (item) =>
+      item === key ||
+      item.endsWith(`:${key}`) ||
+      item.startsWith(`${key}|`) ||
+      item.includes(`:${key}:`) ||
+      item.includes(`/${key}`),
+  );
+}
+
 async function checkByProbe(
   harness: Harness,
   entries: ConfigEntry[],
@@ -190,6 +241,7 @@ async function checkByProbe(
   project?: string,
 ): Promise<HarnessCheck> {
   const statuses: Record<string, Status> = {};
+  let saved: Promise<string[]> | null = null;
   await mapLimit(entries, 4, async (entry) => {
     if (entry.disabled) statuses[entry.name] = status("disabled", "Disabled");
     else if (!entry.def) statuses[entry.name] = missingDef;
@@ -198,10 +250,15 @@ async function checkByProbe(
         signal,
         cwd: project,
       });
-      statuses[entry.name] =
-        result.state === "auth" && harness === "antigravity"
-          ? status("auth", "Sign in from Antigravity's MCP settings")
-          : result;
+      if (result.state !== "auth" || harness !== "antigravity") {
+        statuses[entry.name] = result;
+        return;
+      }
+      // The handshake carries no token; Antigravity uses its own sign-in.
+      saved ??= antigravitySignIns(signal).catch(() => []);
+      statuses[entry.name] = hasAntigravitySignIn(await saved, entry.name)
+        ? status("connected", "Signed in from Antigravity")
+        : status("auth", "Sign in from Antigravity: /mcp in `agy`");
     }
   });
   return { statuses, externals: [], error: null };

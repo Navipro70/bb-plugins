@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.6 (2026-12-09)
+
+- Antigravity sign-in: Sign in opens Antigravity's CLI (`agy`) in Terminal,
+  in the project's folder for a project server, with the steps to sign in
+  from `/mcp`. Before, it only showed a hint about a panel the CLI doesn't
+  have.
+- Antigravity status: a remote server that answers 401 counts as connected
+  when Antigravity has a saved sign-in for it, instead of always "Sign in".
+
 ## 0.1.5 (2026-12-09)
 
 - Antigravity in the project view: a project's servers go into a project

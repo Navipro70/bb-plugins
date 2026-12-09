@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-mcp-sync",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "One shared MCP list for the agent providers enabled in bb, plus each project's own servers: add a server everywhere from its install snippet, and sign in, disable or remove it in one click.",
   "type": "module",
   "license": "MIT",
