@@ -62,7 +62,9 @@ project the current thread runs in. Every command takes it:
   asks to share, and never with a secret in the snippet.
 - Codex keeps them in `<project>/.codex/config.toml`; Codex reads it only in
   a project the user has trusted.
-- Antigravity has no project servers, so `--project` skips it.
+- Antigravity keeps them in a project plugin,
+  `<project>/.agents/plugins/project/` (kept out of git), so its tools show as
+  `project_<name>`.
 - To move a global server into one project: `bb mcp-sync install <name>
   --project <project>` (copies it from the global list), then
   `bb mcp-sync remove <name>` to drop the global copy, once the user agrees.

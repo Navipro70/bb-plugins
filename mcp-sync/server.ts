@@ -613,7 +613,7 @@ export default function plugin(bb: BbPluginApi) {
   const projectOption = {
     type: "string" as const,
     description:
-      "Work on a project's own servers instead of the global list: a bb project name, id or folder, or `.` for the project this thread runs in. Antigravity has no project servers.",
+      "Work on a project's own servers instead of the global list: a bb project name, id or folder, or `.` for the project this thread runs in.",
   } as const;
   const nameArg = {
     name: "name",

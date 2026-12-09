@@ -10,8 +10,14 @@ export const harnessSchema = z.enum([
 ]);
 const name = z.string().min(1).max(120);
 
-/** Providers that keep MCP servers per project; Antigravity is global only. */
-export const PROJECT_HARNESSES = ["claude", "codex", "gemini", "cursor"] as const;
+/** Providers that keep MCP servers per project (all of them today). */
+export const PROJECT_HARNESSES = [
+  "claude",
+  "codex",
+  "antigravity",
+  "gemini",
+  "cursor",
+] as const;
 /** A project's root folder on the host (host calls). */
 const projectPath = z.string().min(1).max(4096);
 /** A bb project id (page and CLI calls). */

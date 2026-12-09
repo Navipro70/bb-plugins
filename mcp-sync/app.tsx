@@ -1539,7 +1539,8 @@ function ScopedPage({ projectId }: { projectId: string | null }) {
             <span className="font-mono text-xs">{project?.path ?? "this project"}</span>{" "}
             load, on top of the global list. Claude Code keeps them in
             ~/.claude.json for this folder (or the repo's .mcp.json), Codex in
-            .codex/config.toml.
+            .codex/config.toml, Antigravity in a project plugin in
+            .agents/plugins/project (its tools show as project_&lt;name&gt;).
             {snapshot?.globalOnly.length
               ? ` ${snapshot.globalOnly.map((p) => p.displayName).join(", ")} ${snapshot.globalOnly.length > 1 ? "have" : "has"} no project servers, so ${snapshot.globalOnly.length > 1 ? "they are" : "it is"} not shown.`
               : ""}
