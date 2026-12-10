@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.3 — 2026-12-11
+
+- Steps reported with `background_tray_progress` now show for subagents of any
+  provider: the tray reads the call from the thread's events under the
+  subagent that made it, or keeps the tool's own report and matches it by the
+  new optional `task` argument or by being the only running subagent.
+- When a Claude Code subagent never reports, the tray estimates its progress
+  through the brief's steps from the files and commands it touches, labelled
+  **Estimated from activity**, instead of "Live step status not reported yet".
+- The current step is amber; finished steps stay green.
+- Agent instructions and the skill ask for `background_tray_progress` (with the
+  ToolSearch name for Claude Code) and no longer for `TodoWrite`, which BB's
+  subagents do not have.
+
 ## 0.1.2 — 2026-12-10
 
 - Capped expanded tray height at 50% of the window (`maxHeightPercent` setting,

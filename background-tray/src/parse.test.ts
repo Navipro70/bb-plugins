@@ -7,6 +7,7 @@ import {
   extractModelHintFromDetail,
   extractOutputFilePath,
   extractPromptPlan,
+  inferBriefProgress,
   formatModelLabel,
   parseClaudeMeta,
   parseClaudeTranscript,
@@ -336,5 +337,71 @@ describe("clampMaxHeightPercent", () => {
     expect(clampMaxHeightPercent(10)).toBe(20);
     expect(clampMaxHeightPercent(49.6)).toBe(50);
     expect(clampMaxHeightPercent(95)).toBe(80);
+  });
+});
+
+describe("inferBriefProgress", () => {
+  const brief = [
+    "/Users/dmitry/Projects/motion-reels/pipeline/agents/_common.md (rules for every stage)",
+    "/Users/dmitry/Projects/motion-reels/pipeline/agents/intake.md (your stage)",
+    "Write intake.json (+ voBeats) and validate it if a schema exists.",
+    "Mark the stage done; reply with the ≤10-line report.",
+  ].map((content) => ({ content, activeForm: null, status: "pending" as const }));
+
+  it("marks steps before the furthest matched one done and that one in progress", () => {
+    const inferred = inferBriefProgress(brief, [
+      JSON.stringify({ file_path: "/Users/dmitry/Projects/motion-reels/pipeline/agents/_common.md" }),
+      JSON.stringify({ file_path: "/Users/dmitry/Projects/motion-reels/pipeline/agents/intake.md" }),
+      JSON.stringify({ command: "ffprobe -v error inputs/vo.mp3" }),
+    ]);
+    expect(inferred?.map((s) => s.status)).toEqual([
+      "completed",
+      "in_progress",
+      "pending",
+      "pending",
+    ]);
+  });
+
+  it("moves on when a later step's file shows up", () => {
+    const inferred = inferBriefProgress(brief, [
+      JSON.stringify({ file_path: "/x/_common.md" }),
+      JSON.stringify({ file_path: "/run/intake.json", content: "{}" }),
+    ]);
+    expect(inferred?.map((s) => s.status)).toEqual([
+      "completed",
+      "completed",
+      "in_progress",
+      "pending",
+    ]);
+  });
+
+  it("puts the first step in progress once the agent acts, and returns null before", () => {
+    expect(inferBriefProgress(brief, [])).toBeNull();
+    expect(inferBriefProgress(brief, ['{"command":"ls"}'])?.[0]?.status).toBe("in_progress");
+  });
+
+  it("feeds the transcript parser as an inferred plan", () => {
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        message: { content: "Steps\n1. Read docs/ARCHITECTURE.md\n2. Update render pipeline config\n3. Run tests" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            { type: "text", text: "I will read docs/ARCHITECTURE.md, update the pipeline and run tests." },
+            { type: "tool_use", name: "Read", input: { file_path: "/repo/docs/ARCHITECTURE.md" } },
+          ],
+        },
+      }),
+    ].join("\n");
+    const parsed = parseClaudeTranscript(lines);
+    expect(parsed.stepsSource).toBe("inferred");
+    expect(summarizeSteps(parsed.steps, parsed.stepsSource)).toEqual({
+      stepsDone: 0,
+      stepsTotal: 3,
+      currentStep: "Read docs/ARCHITECTURE.md",
+    });
   });
 });

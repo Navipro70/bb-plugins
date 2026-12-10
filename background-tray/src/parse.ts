@@ -145,7 +145,8 @@ function condenseStepTitle(raw: string, maxLen = 88): string {
 
 /**
  * Extract a numbered plan from a subagent's initial prompt brief when the
- * subagent has not yet emitted live TodoWrite / TaskCreate / progress updates.
+ * subagent has not yet reported live progress (background_tray_progress,
+ * TodoWrite, TaskCreate).
  * Looks for a Tasks / Steps / Plan / Задачи / Шаги / План heading followed by
  * `1. ...`, `2. ...` lines (or a standalone top-level numbered list of 2+ items).
  */
@@ -206,6 +207,78 @@ export function extractPromptPlan(prompt: string | null | undefined): StepItem[]
   }
 
   return [];
+}
+
+const STEP_STOPWORDS = new Set([
+  "about", "after", "again", "against", "before", "being", "below", "between", "check",
+  "could", "every", "first", "follow", "following", "from", "have", "into", "later",
+  "make", "should", "steps", "their", "there", "these", "thing", "this", "those",
+  "through", "under", "until", "using", "where", "which", "while", "with", "would",
+  "your", "rules", "stage", "exists", "files", "write", "reply", "report", "update",
+  "который", "которые", "чтобы", "после", "перед", "через", "этого", "всех", "только",
+  "нужно", "файлы", "файла", "шаги", "сделать", "проверить",
+]);
+
+/** Distinctive tokens of a step: file names, `code` spans, and long words. */
+export function stepKeyTokens(step: string): { files: string[]; words: string[] } {
+  const files = new Set<string>();
+  for (const match of step.matchAll(/[\w@~./-]*?([\w-]+\.[a-z][a-z0-9]{0,5})\b/gi)) {
+    const base = match[1]!.toLowerCase();
+    if (!/^\d+(\.\d+)*$/.test(base) && !/^(e\.g|i\.e|etc)\./.test(base)) files.add(base);
+  }
+  for (const match of step.matchAll(/`([^`]{3,60})`/g)) {
+    files.add(match[1]!.trim().toLowerCase());
+  }
+  const words = new Set<string>();
+  for (const match of step.toLowerCase().matchAll(/[\p{L}][\p{L}\p{N}_-]{4,}/gu)) {
+    const word = match[0];
+    if (STEP_STOPWORDS.has(word)) continue;
+    if ([...files].some((f) => f.includes(word))) continue;
+    words.add(word);
+  }
+  return { files: [...files], words: [...words] };
+}
+
+/**
+ * Guess progress through brief steps from what a subagent has done so far.
+ * `activity` holds the agent's tool inputs in order (not its messages, which
+ * often restate the whole plan up front). A step counts
+ * as reached when one of its file names / code spans appears in an activity
+ * entry, or two of its distinctive words appear in the same entry. The
+ * furthest reached step is in progress and every step before it is done
+ * (`finished` marks all steps done). Returns null when nothing matched.
+ */
+export function inferBriefProgress(
+  steps: readonly StepItem[],
+  activity: readonly string[],
+  finished = false,
+): StepItem[] | null {
+  if (steps.length === 0) return null;
+  if (finished) return steps.map((step) => ({ ...step, status: "completed" as const }));
+  const haystacks = activity.map((entry) => entry.toLowerCase());
+  let furthest = -1;
+  steps.forEach((step, idx) => {
+    const { files, words } = stepKeyTokens(step.content);
+    const reached = haystacks.some((text) => {
+      if (files.some((f) => text.includes(f))) return true;
+      if (words.length < 2) return false;
+      let hits = 0;
+      for (const word of words) {
+        if (text.includes(word)) hits += 1;
+        if (hits >= 2) return true;
+      }
+      return false;
+    });
+    if (reached) furthest = idx;
+  });
+  if (furthest < 0) {
+    if (activity.length === 0) return null;
+    furthest = 0;
+  }
+  return steps.map((step, idx) => ({
+    ...step,
+    status: idx < furthest ? "completed" : idx === furthest ? "in_progress" : "pending",
+  }));
 }
 
 /** Extract a concise human status sentence from an assistant text or reasoning block. */
@@ -277,7 +350,7 @@ export interface ParsedTranscript {
   lastTimestampMs: number | null;
 }
 
-function parseProgressStepsArray(rawSteps: unknown): StepItem[] | null {
+export function parseProgressStepsArray(rawSteps: unknown): StepItem[] | null {
   if (!Array.isArray(rawSteps)) return null;
   const parsed: StepItem[] = [];
   for (const item of rawSteps) {
@@ -326,6 +399,7 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
   let nextTaskKey = 1;
   const statusHistory: StatusNote[] = [];
   let latestThinkingStatus: string | null = null;
+  const activity: string[] = [];
 
   const pushStatus = (text: string | null, at: number | null) => {
     if (!text) return;
@@ -431,6 +505,13 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
       const toolName = b.name;
       const input = b.input;
       toolCount += 1;
+      if (input && typeof input === "object") {
+        try {
+          activity.push(JSON.stringify(input).slice(0, 4000));
+        } catch {
+          // Ignore unserializable input.
+        }
+      }
 
       if (toolName === "TodoWrite" && input && typeof input === "object") {
         const parsed = parseProgressStepsArray((input as Record<string, unknown>).todos);
@@ -505,8 +586,9 @@ export function parseClaudeTranscript(raw: string): ParsedTranscript {
   } else {
     const promptSteps = extractPromptPlan(firstUserPrompt);
     if (promptSteps.length > 0) {
-      steps = promptSteps;
-      stepsSource = "brief";
+      const inferred = inferBriefProgress(promptSteps, activity);
+      steps = inferred ?? promptSteps;
+      stepsSource = inferred ? "inferred" : "brief";
     }
   }
 
@@ -553,7 +635,7 @@ export function summarizeSteps(
   currentStep: string | null;
 } {
   const stepsTotal = steps.length;
-  if (stepsSource !== "live") {
+  if (stepsSource !== "live" && stepsSource !== "inferred") {
     return { stepsDone: 0, stepsTotal, currentStep: null };
   }
   let stepsDone = 0;

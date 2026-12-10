@@ -9,9 +9,11 @@ background shell command in the open thread.
   human status, elapsed time, and **Stop**.
 - **Visual plan progress on expand.** Click any subagent row for a progress bar
   and numbered step list (`1. … Done`, `2. … In progress`, `3. … Pending`)
-  populated from `TodoWrite`, `TaskCreate`/`TaskUpdate`, or
-  `background_tray_progress`, falling back to numbered plans in the subagent's
-  brief plus its human status notes — without raw tool-call noise.
+  populated from `background_tray_progress` calls by subagents of any
+  provider, or from `TaskCreate`/`TaskUpdate` and `TodoWrite`. Without a live
+  report it falls back to the numbered plan in the subagent's brief; for Claude
+  Code subagents it estimates progress through that plan from the files and
+  commands the subagent touches — without raw tool-call noise.
 - **Background commands: what and why first.** Each running command shows its
   clean description, elapsed time, a `quiet Nm` amber pill once it stops
   producing output past your threshold (default 5 minutes), and **Stop**.
@@ -45,6 +47,7 @@ machine.
 ## Requirements
 
 - BB 0.51 or newer (uses `experimental_backgroundTasks` and composer banners).
-- Model, effort, live context fill, and step parsing read Claude Code's local
-  subagent files; other providers still show task descriptions, live status,
-  and **Stop**.
+- Model, effort, live context fill, and estimated step progress read Claude
+  Code's local subagent files. Steps reported with `background_tray_progress`
+  show for every provider; other providers also show task descriptions, live
+  status, and **Stop**.

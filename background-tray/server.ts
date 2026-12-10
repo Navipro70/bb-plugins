@@ -33,8 +33,10 @@ import {
   extractOutputFilePath,
   formatModelLabel,
   isAgentTaskType,
+  parseProgressStepsArray,
   summarizeSteps,
 } from "./src/parse.js";
+import type { StepItem } from "./src/contract.js";
 
 export { rpcContract };
 export type {
@@ -62,11 +64,13 @@ const REALTIME_DEBOUNCE_MS = 700;
 const CONTEXT_WINDOW_CACHE_MS = 60_000;
 const MAX_STATUS_HISTORY = 4;
 const MAX_CONTEXT_NOTES = 40;
+const DIRECT_REPORT_TTL_MS = 6 * 60 * 60_000;
+const PROGRESS_TOOL_RE = /(?:^|__|\.|\/)background_tray_progress$/;
 
 const STEP_INSTRUCTIONS_TEXT = [
   "Background Tray progress & command conventions:",
-  "- When launching a non-trivial subagent, include a concise numbered step list (3-6 steps under a `Steps` heading) in its prompt and tell the subagent to track every step live with `TodoWrite` (or `background_tray_progress` if `TodoWrite` is unavailable), marking finished steps `completed` and the current step `in_progress`.",
-  "- Inside a subagent, call `TodoWrite` (or `background_tray_progress`) at the start with your 3-6 plan steps and update it as you finish each step so the user sees live progress.",
+  "- When launching a non-trivial subagent, put a numbered list of 3-6 steps under a `Steps` heading in its prompt, and tell it to report them with the `background_tray_progress` tool: once at the start, then each time a step finishes (finished steps `completed`, the current one `in_progress`). The tool may be deferred: in Claude Code the subagent loads it with ToolSearch `select:mcp__bb-bridge__background_tray_progress`. Do not ask for `TodoWrite`: subagents here do not have it.",
+  "- Inside a subagent with a multi-step task, call `background_tray_progress` with your 3-6 steps at the start and again after each step (load it through tool search first if it is deferred), so the user sees live progress.",
   "- When starting a background command, give it a clear description explaining what it does and why it is running.",
   "- Before finishing a turn or when a background command appears stuck, use `background_tray_list` (or `bb background-tray list`) to inspect active background commands and stop obsolete or hung ones cleanly with `background_tray_stop`. Never stop dev servers the user asked to keep running.",
 ].join("\n");
@@ -103,7 +107,18 @@ interface BackgroundTaskRecord {
   startedAt: number | null;
 }
 
+interface ProgressReport {
+  steps: StepItem[];
+  note: string | null;
+  at: number;
+}
+
+interface DirectProgressReport extends ProgressReport {
+  task: string | null;
+}
+
 interface ChildStatusRecord {
+  progress: ProgressReport | null;
   toolCount: number;
   statusHistory: StatusNote[];
   latestThinking: string | null;
@@ -126,6 +141,8 @@ interface ThreadEventIndex {
   childStatus: Map<string, ChildStatusRecord>;
   /** Recent root-level reasoning and agentMessage notes for command purpose lookup. */
   rootNotes: ContextNote[];
+  /** Latest background_tray_progress call made by the root agent itself. */
+  rootProgressAt: number | null;
 }
 
 interface EnvironmentMeta {
@@ -154,6 +171,7 @@ function createThreadEventIndex(): ThreadEventIndex {
     backgroundTasks: new Map(),
     childStatus: new Map(),
     rootNotes: [],
+    rootProgressAt: null,
   };
 }
 
@@ -205,6 +223,18 @@ function resolveCommandPurpose(
   return bestReasoning ? extractCommandPurpose(bestReasoning.text, description) : null;
 }
 
+/** Steps from a background_tray_progress tool-call item, from any provider. */
+function readProgressCall(item: Record<string, unknown>, createdAt: number): ProgressReport | null {
+  const itemType = strOrNull(item.type);
+  if (itemType !== "toolCall" && itemType !== "mcpToolCall") return null;
+  const tool = strOrNull(item.tool) ?? strOrNull(item.name);
+  if (!tool || !PROGRESS_TOOL_RE.test(tool)) return null;
+  const args = asRecord(item.arguments) ?? asRecord(item.input);
+  const steps = parseProgressStepsArray(args?.steps);
+  if (!steps) return null;
+  return { steps, note: strOrNull(args?.note), at: createdAt };
+}
+
 function recordChildStatus(
   index: ThreadEventIndex,
   parentToolCallId: string,
@@ -217,10 +247,17 @@ function recordChildStatus(
 
   let record = index.childStatus.get(parentToolCallId);
   if (!record) {
-    record = { toolCount: 0, statusHistory: [], latestThinking: null, lastAt: null };
+    record = { progress: null, toolCount: 0, statusHistory: [], latestThinking: null, lastAt: null };
     index.childStatus.set(parentToolCallId, record);
   }
   record.lastAt = createdAt;
+
+  const progress = readProgressCall(item, createdAt);
+  if (progress && rowType === "item/started") {
+    record.progress = progress;
+    record.toolCount += 1;
+    return;
+  }
 
   if (
     rowType === "item/started" &&
@@ -359,6 +396,11 @@ function ingestEventRow(
     return;
   }
 
+  if (readProgressCall(item, row.createdAt)) {
+    index.rootProgressAt = Math.max(index.rootProgressAt ?? 0, row.createdAt);
+    return;
+  }
+
   // Root-level human context for explaining why background commands were launched.
   if (row.type === "item/completed" && itemType === "agentMessage") {
     const text = strOrNull(item.text);
@@ -402,8 +444,8 @@ function renderCliSummary(snapshot: TraySnapshot): string {
           ? `${formatTokensShort(task.contextTokens)}${task.contextPercent !== null ? ` (${task.contextPercent}%)` : ""}`
           : null;
       const stepBits =
-        task.stepsSource === "live" && task.stepsTotal > 0
-          ? `steps ${task.stepsDone}/${task.stepsTotal}${task.currentStep ? ` (${task.currentStep})` : ""}`
+        (task.stepsSource === "live" || task.stepsSource === "inferred") && task.stepsTotal > 0
+          ? `steps ${task.stepsDone}/${task.stepsTotal}${task.stepsSource === "inferred" ? " (estimated)" : ""}${task.currentStep ? ` (${task.currentStep})` : ""}`
           : task.currentStatus
             ? `status: ${task.currentStatus}`
             : task.stepsTotal > 0
@@ -454,7 +496,7 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Agent step-tracking & command-hygiene instructions",
       description:
-        "Add short instructions telling lead agents and subagents to track multi-step plans via TodoWrite / background_tray_progress and clean up stale background commands.",
+        "Add short instructions telling lead agents and subagents to report multi-step plans with background_tray_progress and clean up stale background commands.",
       default: true,
     },
     maxHeightPercent: {
@@ -481,6 +523,8 @@ export default async function plugin(bb: BbPluginApi) {
   const contextWindowCache = new Map<string, { value: number | null; at: number }>();
   const trackedActiveThreads = new Set<string>();
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Latest background_tray_progress report per thread, from the tool's own call. */
+  const directReports = new Map<string, DirectProgressReport>();
 
   function getEventIndex(threadId: string): ThreadEventIndex {
     let index = eventCache.get(threadId);
@@ -622,6 +666,30 @@ export default async function plugin(bb: BbPluginApi) {
     return index;
   }
 
+  function matchDirectReport(
+    threadId: string,
+    index: ThreadEventIndex,
+    description: string,
+    agentCount: number,
+  ): DirectProgressReport | null {
+    const report = directReports.get(threadId);
+    if (!report) return null;
+    if (Date.now() - report.at > DIRECT_REPORT_TTL_MS) {
+      directReports.delete(threadId);
+      return null;
+    }
+    if (report.task) {
+      const a = report.task.trim().toLowerCase();
+      const b = description.trim().toLowerCase();
+      if (a && b && (a === b || a.includes(b) || b.includes(a))) return report;
+      if (agentCount > 1) return null;
+    }
+    if (agentCount !== 1) return null;
+    // A progress call the root agent made itself is not this subagent's.
+    if (index.rootProgressAt !== null && index.rootProgressAt >= report.at - 5_000) return null;
+    return report;
+  }
+
   async function buildSnapshot(threadId: string, signal?: AbortSignal): Promise<TraySnapshot> {
     const currentSettings = cachedSettings;
     const staleThresholdMs = currentSettings.staleMinutes * 60_000;
@@ -688,6 +756,7 @@ export default async function plugin(bb: BbPluginApi) {
 
     const agents: TrayAgentTask[] = [];
     const commands: TrayCommandTask[] = [];
+    const agentCount = backgroundTasks.filter((t) => isAgentTaskType(t.taskType)).length;
 
     for (const task of backgroundTasks) {
       const rec = index.backgroundTasks.get(task.itemId);
@@ -712,8 +781,20 @@ export default async function plugin(bb: BbPluginApi) {
             ? Math.min(100, Math.round((contextTokens / contextWindow) * 100))
             : null;
 
-        const steps = hostAgent?.steps ?? [];
-        const stepsSource = hostAgent?.stepsSource ?? "none";
+        // Step sources, most reliable first: a progress call seen in the
+        // thread's events under this subagent (any provider), the subagent's
+        // Claude Code transcript, the tool's own report matched by task name or
+        // by being the only running agent, then the brief (inferred or bare).
+        let steps: StepItem[] = hostAgent?.steps ?? [];
+        let stepsSource: TrayAgentTask["stepsSource"] = hostAgent?.stepsSource ?? "none";
+        const direct = matchDirectReport(threadId, index, task.description || rec?.description || "", agentCount);
+        if (childSt?.progress) {
+          steps = childSt.progress.steps;
+          stepsSource = "live";
+        } else if (stepsSource !== "live" && direct) {
+          steps = direct.steps;
+          stepsSource = "live";
+        }
         const { stepsDone, stepsTotal, currentStep } = summarizeSteps(steps, stepsSource);
 
         const statusHistory =
@@ -940,7 +1021,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.agents.registerTool({
     name: "background_tray_progress",
     description:
-      "Report structured step progress for the current subagent task so the user sees a live numbered checklist and progress bar in Background Tray.",
+      "Report your plan's step progress so the user sees a live checklist and progress bar for this subagent in Background Tray. Call it with all 3-6 steps at the start, then again after each step (finished steps `completed`, the current one `in_progress`). Works for any agent provider.",
     presentation: {
       label: {
         pending: "Updating task progress",
@@ -961,9 +1042,26 @@ export default async function plugin(bb: BbPluginApi) {
           .min(1)
           .max(12),
         note: z.string().max(240).optional(),
+        task: z
+          .string()
+          .max(160)
+          .optional()
+          .describe(
+            "Optional: your task's short description as the lead agent named it, so the tray can tell parallel subagents apart.",
+          ),
       })
       .strict(),
-    async execute({ steps }, { threadId }) {
+    async execute({ steps, note, task }, { threadId }) {
+      directReports.set(threadId, {
+        steps: steps.map((s) => ({
+          content: s.title,
+          activeForm: s.activeForm ?? null,
+          status: s.status,
+        })),
+        note: note ?? null,
+        task: task ?? null,
+        at: Date.now(),
+      });
       const done = steps.filter((s) => s.status === "completed").length;
       scheduleThreadRefresh(threadId);
       return `Progress recorded: ${done}/${steps.length} steps completed.`;
