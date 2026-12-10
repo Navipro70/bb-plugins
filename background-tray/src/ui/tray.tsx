@@ -63,7 +63,9 @@ function AgentRow({
   const lastActiveAgo =
     task.lastActivityAt !== null ? formatQuiet(Math.max(0, now - task.lastActivityAt)) : null;
 
-  const isLivePlan = task.stepsSource === "live" && task.stepsTotal > 0;
+  // An inferred plan shows progress like a live one, labelled as an estimate.
+  const isInferredPlan = task.stepsSource === "inferred" && task.stepsTotal > 0;
+  const isLivePlan = (task.stepsSource === "live" || isInferredPlan) && task.stepsTotal > 0;
   const isBriefPlan = task.stepsSource === "brief" && task.stepsTotal > 0;
   const progressPct = isLivePlan
     ? Math.round((task.stepsDone / Math.max(1, task.stepsTotal)) * 100)
@@ -103,11 +105,11 @@ function AgentRow({
           {isLivePlan && (
             <span
               className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[11px] text-primary tabular-nums"
-              title={
+              title={`${
                 task.currentStep
                   ? `Step ${task.stepsDone}/${task.stepsTotal}: ${task.currentStep}`
                   : `${task.stepsDone} of ${task.stepsTotal} steps done`
-              }
+              }${isInferredPlan ? " (estimated from activity)" : ""}`}
             >
               {task.stepsDone}/{task.stepsTotal}
             </span>
@@ -185,7 +187,14 @@ function AgentRow({
                     ? `Plan · ${task.stepsDone} of ${task.stepsTotal} done`
                     : `Plan from brief · ${task.stepsTotal} steps`}
                 </span>
-                {isLivePlan ? (
+                {isInferredPlan ? (
+                  <span
+                    className="text-muted-foreground"
+                    title="The subagent has not called background_tray_progress; progress is guessed from the files and commands it touched."
+                  >
+                    Estimated from activity · {progressPct}%
+                  </span>
+                ) : isLivePlan ? (
                   <span className="font-mono text-[11px] font-medium text-foreground/85 tabular-nums">
                     {progressPct}%
                   </span>
@@ -217,7 +226,7 @@ function AgentRow({
                       key={`${idx}-${step.content}`}
                       className={cn(
                         "flex items-center gap-2 rounded-md px-2 py-1 transition-colors",
-                        isCurrent && "border border-primary/25 bg-primary/10 text-foreground",
+                        isCurrent && "border border-amber-500/30 bg-amber-500/10 text-foreground",
                         isDone && "text-muted-foreground",
                         !isCurrent && !isDone && "text-foreground/80",
                       )}
@@ -226,7 +235,7 @@ function AgentRow({
                         className={cn(
                           "flex size-4 shrink-0 items-center justify-center rounded-full text-[10px]",
                           isDone && "bg-emerald-500/15 text-emerald-500",
-                          isCurrent && "bg-primary/20 text-primary",
+                          isCurrent && "bg-amber-500/20 text-amber-500",
                           !isDone && !isCurrent && "bg-muted text-muted-foreground",
                         )}
                         aria-hidden
@@ -250,7 +259,7 @@ function AgentRow({
                           className={cn(
                             "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
                             isDone && "bg-emerald-500/12 text-emerald-500",
-                            isCurrent && "bg-primary/15 text-primary",
+                            isCurrent && "bg-amber-500/15 text-amber-500",
                             !isDone && !isCurrent && "text-muted-foreground/75",
                           )}
                         >

@@ -12,12 +12,14 @@ away) right above the thread composer.
 
 - **Subagent rows**: resolved model + reasoning effort (`Opus 5.5 · high`),
   live context tokens and fill percentage, step counter (`1/3`) from
-  `TodoWrite` / `TaskCreate` / `background_tray_progress`, current human
-  status, elapsed time, and inline **Stop**.
+  `background_tray_progress` (any provider) or `TaskCreate` / `TodoWrite`,
+  current human status, elapsed time, and inline **Stop**.
 - **Expandable subagent plan**: visual progress bar (`33%`), numbered step list
-  with `Done` / `In progress` / `Pending` badges (falling back to numbered
-  plans parsed from the task brief), concise human progress note, and compact
-  model/reasoning/context footer.
+  with green `Done`, amber `In progress`, and `Pending` badges. Without a live
+  report, steps come from the task brief, and for Claude Code subagents their
+  progress is estimated from the files and commands the subagent touches
+  (**Estimated from activity**). Plus a concise human progress note and a
+  compact model/reasoning/context footer.
 - **Background command rows**: clean description without raw shell noise, amber
   `quiet Nm` badge when silent past the configured threshold, elapsed time, and
   inline **Stop**.

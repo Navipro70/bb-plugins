@@ -5,7 +5,10 @@ import { z } from "zod";
 export const stepStatusSchema = z.enum(["completed", "in_progress", "pending"]);
 export type StepStatus = z.infer<typeof stepStatusSchema>;
 
-export const stepsSourceSchema = z.enum(["live", "brief", "none"]);
+// live: the agent reported its steps (background_tray_progress, TodoWrite,
+// TaskCreate/TaskUpdate). inferred: steps from the brief, with progress guessed
+// from the subagent's activity. brief: steps from the brief, no progress yet.
+export const stepsSourceSchema = z.enum(["live", "inferred", "brief", "none"]);
 export type StepsSource = z.infer<typeof stepsSourceSchema>;
 
 export const stepItemSchema = z.object({
