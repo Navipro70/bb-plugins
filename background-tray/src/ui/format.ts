@@ -39,6 +39,17 @@ export function formatBytes(bytes: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export const DEFAULT_MAX_HEIGHT_PERCENT = 50;
+export const MIN_MAX_HEIGHT_PERCENT = 20;
+export const MAX_MAX_HEIGHT_PERCENT = 80;
+
+export function clampMaxHeightPercent(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_MAX_HEIGHT_PERCENT;
+  }
+  return Math.min(MAX_MAX_HEIGHT_PERCENT, Math.max(MIN_MAX_HEIGHT_PERCENT, Math.round(value)));
+}
+
 export function formatHeaderTitle(agentCount: number, commandCount: number): string {
   if (agentCount > 0 && commandCount > 0) {
     const a = `${agentCount} ${agentCount === 1 ? "agent" : "agents"}`;

@@ -22,6 +22,7 @@ import type {
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import {
+  clampMaxHeightPercent,
   formatBytes,
   formatElapsed,
   formatHeaderTitle,
@@ -71,7 +72,12 @@ function AgentRow({
 
   return (
     <div className="bt-row border-t border-border/50 first:border-t-0">
-      <div className="flex min-h-8 min-w-0 items-center gap-1.5 px-2.5 py-1">
+      <div
+        className={cn(
+          "flex min-h-8 min-w-0 items-center gap-1.5 px-2.5 py-1",
+          expanded && "bt-row-header-sticky border-b border-border/40",
+        )}
+      >
         <button
           type="button"
           onClick={onToggle}
@@ -169,7 +175,7 @@ function AgentRow({
       </div>
 
       {expanded && (
-        <div className="flex flex-col gap-2.5 border-t border-border/40 bg-muted/20 px-4 py-2.5 text-[11px]">
+        <div className="flex flex-col gap-2.5 bg-muted/20 px-4 py-2.5 text-[11px]">
           {/* Plan & visual step progress */}
           {task.steps.length > 0 && (
             <div className="flex flex-col gap-1.5">
@@ -366,7 +372,12 @@ function CommandRow({
 
   return (
     <div className="bt-row border-t border-border/50 first:border-t-0">
-      <div className="flex min-h-8 min-w-0 items-center gap-1.5 px-2.5 py-1">
+      <div
+        className={cn(
+          "flex min-h-8 min-w-0 items-center gap-1.5 px-2.5 py-1",
+          expanded && "bt-row-header-sticky border-b border-border/40",
+        )}
+      >
         <button
           type="button"
           onClick={onToggle}
@@ -424,7 +435,7 @@ function CommandRow({
       </div>
 
       {expanded && (
-        <div className="flex flex-col gap-2 border-t border-border/40 bg-muted/20 px-4 py-2.5 text-[11px]">
+        <div className="flex flex-col gap-2 bg-muted/20 px-4 py-2.5 text-[11px]">
           {/* Why this command is running */}
           {task.purpose ? (
             <p className="leading-relaxed text-foreground/90">{task.purpose}</p>
@@ -627,36 +638,76 @@ function ThreadBackgroundTray({ threadId }: { threadId: string }) {
           }),
         )
       : null;
+  const activeExpandedCount = tasks.reduce(
+    (count, task) => (expandedRows.has(task.itemId) ? count + 1 : count),
+    0,
+  );
+  const maxHeightPercent = clampMaxHeightPercent(
+    settingsValues?.maxHeightPercent ?? snapshot?.maxHeightPercent,
+  );
 
   return (
     <section
       data-bt-card="true"
       aria-label="Background tray"
-      className="bt-card w-full overflow-hidden rounded-xl border border-border/80 bg-card/85 text-xs text-foreground shadow-xs"
+      style={{
+        ["--bt-max-height-vh" as string]: `${maxHeightPercent}vh`,
+        ["--bt-max-height-dvh" as string]: `${maxHeightPercent}dvh`,
+      }}
+      className="bt-card flex w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-card/85 text-xs text-foreground shadow-xs"
     >
-      <button
-        type="button"
-        onClick={() => setTrayOpen((open) => !open)}
-        aria-expanded={trayOpen}
-        className="bt-header flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 px-3 py-1.5 text-left transition-colors"
-      >
-        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary" aria-hidden />
-        <Icon name={headerIcon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">{headerTitle}</span>
-        {staleCommands.length > 0 && oldestStaleMs !== null && (
-          <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-500">
-            {staleCommands.length} quiet {formatQuiet(oldestStaleMs)}
-          </span>
+      <div className="bt-header-bar flex min-h-8 w-full min-w-0 shrink-0 items-center">
+        <button
+          type="button"
+          onClick={() => setTrayOpen((open) => !open)}
+          aria-expanded={trayOpen}
+          className="bt-header flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-3 py-1.5 text-left transition-colors"
+        >
+          <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary" aria-hidden />
+          <Icon name={headerIcon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground">{headerTitle}</span>
+          {staleCommands.length > 0 && oldestStaleMs !== null && (
+            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-500">
+              {staleCommands.length} quiet {formatQuiet(oldestStaleMs)}
+            </span>
+          )}
+          {(!trayOpen || activeExpandedCount === 0) && (
+            <Icon
+              name={trayOpen ? "ChevronUp" : "ChevronDown"}
+              className="size-3.5 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+          )}
+        </button>
+
+        {trayOpen && activeExpandedCount > 0 && (
+          <div className="flex shrink-0 items-center gap-0.5 pr-1.5">
+            <button
+              type="button"
+              onClick={() => setExpandedRows(new Set())}
+              title="Collapse all expanded task details"
+              className="bt-header-action cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors"
+            >
+              Collapse all
+            </button>
+            <button
+              type="button"
+              onClick={() => setTrayOpen(false)}
+              aria-label="Collapse background tray"
+              aria-expanded={trayOpen}
+              className="bt-header-action flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors"
+            >
+              <Icon name="ChevronUp" className="size-3.5 shrink-0" aria-hidden />
+            </button>
+          </div>
         )}
-        <Icon
-          name={trayOpen ? "ChevronUp" : "ChevronDown"}
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
-      </button>
+      </div>
 
       {trayOpen && (
-        <div className="border-t border-border/60">
+        <div
+          data-bt-scroll="true"
+          className="bt-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-border/60"
+        >
           {tasks.map((task) =>
             task.kind === "agent" ? (
               <AgentRow

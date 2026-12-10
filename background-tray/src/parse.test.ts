@@ -13,6 +13,7 @@ import {
   parseCommandOutputTail,
   summarizeSteps,
 } from "./parse.js";
+import { clampMaxHeightPercent } from "./ui/format.js";
 
 describe("claudeProjectSlug", () => {
   it("normalizes slashes, dots, and underscores to dashes", () => {
@@ -324,5 +325,16 @@ describe("parseCommandOutputTail", () => {
     const result = parseCommandOutputTail(raw, 10);
     expect(result.lines).toEqual(["READY on :5173", "line 2", "[killed]"]);
     expect(result.killedMarker).toBe(true);
+  });
+});
+
+describe("clampMaxHeightPercent", () => {
+  it("defaults to 50 and clamps numeric values to 20–80", () => {
+    expect(clampMaxHeightPercent(undefined)).toBe(50);
+    expect(clampMaxHeightPercent(null)).toBe(50);
+    expect(clampMaxHeightPercent(Number.NaN)).toBe(50);
+    expect(clampMaxHeightPercent(10)).toBe(20);
+    expect(clampMaxHeightPercent(49.6)).toBe(50);
+    expect(clampMaxHeightPercent(95)).toBe(80);
   });
 });

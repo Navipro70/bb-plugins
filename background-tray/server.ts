@@ -457,6 +457,14 @@ export default async function plugin(bb: BbPluginApi) {
         "Add short instructions telling lead agents and subagents to track multi-step plans via TodoWrite / background_tray_progress and clean up stale background commands.",
       default: true,
     },
+    maxHeightPercent: {
+      type: "number",
+      label: "Maximum tray height (% of window)",
+      description:
+        "Cap the expanded tray height as a percentage of the window height; overflowing agents and commands scroll inside the tray.",
+      experimental_schema: z.number().int().min(20).max(80),
+      default: 50,
+    },
   });
 
   let cachedSettings: TraySettings = await settings.get();
@@ -631,6 +639,7 @@ export default async function plugin(bb: BbPluginApi) {
         fetchedAt,
         staleThresholdMs,
         hideNativeTray: currentSettings.hideNativeTray,
+        maxHeightPercent: currentSettings.maxHeightPercent,
         tasks: [],
       };
     }
@@ -797,6 +806,7 @@ export default async function plugin(bb: BbPluginApi) {
       fetchedAt,
       staleThresholdMs,
       hideNativeTray: currentSettings.hideNativeTray,
+      maxHeightPercent: currentSettings.maxHeightPercent,
       tasks,
     };
   }

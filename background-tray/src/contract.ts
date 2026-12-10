@@ -148,6 +148,7 @@ export const traySettingsSchema = z.object({
   hideNativeTray: z.boolean(),
   staleMinutes: z.number().int(),
   stepInstructions: z.boolean(),
+  maxHeightPercent: z.number().int().min(20).max(80),
 });
 export type TraySettings = z.infer<typeof traySettingsSchema>;
 
@@ -156,6 +157,7 @@ export const traySnapshotSchema = z.object({
   fetchedAt: z.number(),
   staleThresholdMs: z.number().int(),
   hideNativeTray: z.boolean(),
+  maxHeightPercent: z.number().int().min(20).max(80),
   tasks: z.array(trayTaskSchema),
 });
 export type TraySnapshot = z.infer<typeof traySnapshotSchema>;

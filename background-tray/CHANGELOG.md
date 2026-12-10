@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2 — 2026-12-10
+
+- Capped expanded tray height at 50% of the window (`maxHeightPercent` setting,
+  range `20–80`) with an independent scrollable task list so long agent plans
+  and command lists never obstruct the chat or push the tray header off-screen.
+- Kept the tray header pinned at the top, added sticky row headers on expanded
+  agents and commands so you can collapse a row while scrolled through its
+  details, and added a one-click **Collapse all** button in the header whenever
+  any rows are expanded.
+
 ## 0.1.1 — 2026-12-06
 
 - Replaced raw subagent tool/bash lists with structured numbered plan steps,
