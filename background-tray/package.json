@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-background-tray",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Live model, effort, context, steps, and output for background agents and commands above the composer, with stale-command detection and Stop.",
   "type": "module",
   "license": "MIT",

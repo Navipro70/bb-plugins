@@ -27,6 +27,9 @@ away) right above the thread composer.
   toggle with **Copy**.
 - **No duplicate native card**: hides BB's built-in background tasks card above
   the composer by default (toggleable in plugin settings).
+- **Bounded height & independent scroll**: caps the expanded tray at 50% of the
+  window height (configurable `20–80%`) with its own scroll area, a pinned tray
+  header, sticky headers on expanded rows, and a **Collapse all** button.
 - **Agent tools and CLI**: `background_tray_progress`, `background_tray_list`,
   `background_tray_stop`, and `bb background-tray list|stop`.
 
@@ -57,6 +60,9 @@ Configure in **Settings -> Installed plugins -> Background Tray** or with
 - `stepInstructions` (default `true`): inject short instructions guiding lead
   agents and subagents to track multi-step plans and clean up obsolete
   background commands.
+- `maxHeightPercent` (default `50`, range `20–80`): cap the expanded tray height
+  as a percentage of the window height; overflowing tasks scroll inside the
+  tray.
 
 ## CLI
 

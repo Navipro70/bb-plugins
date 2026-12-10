@@ -21,6 +21,11 @@ background shell command in the open thread.
 - **One tray, no duplicate.** Hides BB's built-in background tasks card by
   default (`hideNativeTray` setting) so only Background Tray sits above the
   composer.
+- **Bounded height with independent scroll.** Caps the expanded tray at 50% of
+  the window height (`maxHeightPercent`, `20–80%`) so the chat stays visible and
+  the tray header stays reachable to collapse. Expanded rows keep sticky headers
+  while scrolling, and **Collapse all** folds every open detail panel in one
+  click.
 - **Agent tools and CLI.** `bb background-tray list|stop`,
   `background_tray_list`, `background_tray_stop`, and
   `background_tray_progress` let agents report structured steps and stop
