@@ -22,6 +22,7 @@ disabled, or not installed.
   project with `--project`.
 - **Project servers**: switch to one project's own MCP servers and manage
   them the same way; its New thread page shows how many it has.
+- **In the sidebar footer**: an icon that opens the page from anywhere.
 - **Quiet threads**: hides bb's "MCP server … needs you to sign in again"
   rows in thread timelines (a setting turns this off).
 

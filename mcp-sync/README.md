@@ -12,7 +12,8 @@ once, across the providers you enabled in Settings → Providers.
 
 ## What you get
 
-- An **MCP Sync** page in the sidebar.
+- An **MCP Sync** page, opened from its icon in the sidebar footer or from the
+  sidebar navigation.
 - **Add MCP**: paste what a server's docs say to install (a JSON config
   block, a Codex `[mcp_servers.x]` table, a `claude mcp add …` or
   `codex mcp add …` line, a command such as `npx -y pkg`, or the server URL),

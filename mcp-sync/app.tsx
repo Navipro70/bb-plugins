@@ -1774,6 +1774,13 @@ export default definePluginApp((app) => {
     path: PANEL,
     component: McpSyncPage,
   });
+  app.experimental_sidebarFooter.register({
+    kind: "action",
+    id: "mcp-sync",
+    label: "MCP Sync",
+    icon: "mcp-sync-mcp",
+    onActivate: ({ navigate }) => navigate.toPluginPanel(PANEL),
+  });
   app.slots.homepageSection({
     id: "project-mcp",
     title: "Project MCP servers",
