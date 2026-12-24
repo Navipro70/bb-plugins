@@ -16,6 +16,15 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
     </>
   ),
+  // The Model Context Protocol mark, 180 units wide: a second plug in the
+  // sidebar footer would read as Thread Ports.
+  mcp: (
+    <g transform="scale(0.13333)" strokeWidth="14">
+      <path d="M18 84.85 85.88 16.97a24 24 0 0 1 33.94 33.94L68.56 102.18" />
+      <path d="m69.27 101.47 50.55-50.56a24 24 0 0 1 33.95 0l.35.36a24 24 0 0 1 0 33.94L92.72 146.6a8 8 0 0 0 0 11.31l12.61 12.61" />
+      <path d="M102.85 33.94 52.65 84.15a24 24 0 0 0 33.94 33.94l50.2-50.21" />
+    </g>
+  ),
   "log-in": (
     <>
       <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />

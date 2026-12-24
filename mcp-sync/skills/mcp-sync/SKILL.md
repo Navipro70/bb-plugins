@@ -7,7 +7,7 @@ description: Install, add, connect, sign in to, disable or remove an MCP server 
 
 The MCP Sync plugin keeps one shared list of MCP servers for the providers
 enabled in bb and installs each one into all of them. The user sees it on the
-**MCP Sync** page in the sidebar.
+**MCP Sync** page, opened from its icon in the sidebar footer.
 
 ## Installing a server
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 (2026-12-24)
+
+- An MCP Sync icon in the sidebar footer opens the page.
+
 ## 0.1.6 (2026-12-09)
 
 - Antigravity sign-in: Sign in opens Antigravity's CLI (`agy`) in Terminal,
